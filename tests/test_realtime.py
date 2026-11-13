@@ -220,7 +220,7 @@ def test_playback_gain_ducks_and_restores_without_click(monkeypatch):
     assert np.all(device[1440:] == 1)
     player.set_gain(.4)
     player.stop()
-    assert player._target_gain == 1.0
+    assert player._gain_target == 1.0
     assert player.set_gain(-1) == 0.0 and player.set_gain(9) == 1.0
 
 
@@ -234,6 +234,113 @@ def test_playback_exception_releases_device(monkeypatch):
     monkeypatch.setattr('audio_io.sd.OutputStream', Output)
     with pytest.raises(RuntimeError): Player().play_chunks([np.ones(1440)])
     assert closed == [True]
+
+
+def test_close_and_playback_finalizer_close_a_stream_once(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    streams = []
+
+    class Output:
+        def __init__(self, **kwargs):
+            self.stop_calls = self.abort_calls = self.close_calls = 0
+            streams.append(self)
+
+        def start(self):
+            pass
+
+        def write(self, audio):
+            entered.set()
+            assert release.wait(2)
+            return False
+
+        def stop(self):
+            self.stop_calls += 1
+
+        def abort(self):
+            self.abort_calls += 1
+
+        def close(self):
+            self.close_calls += 1
+
+    monkeypatch.setattr('audio_io.sd.OutputStream', Output)
+    player = Player(device=1)
+    worker = threading.Thread(target=lambda: player.play_chunks([np.ones(480, np.float32)]))
+    worker.start()
+    try:
+        assert entered.wait(2)
+        player.close()
+        release.set()
+        worker.join(2)
+        assert not worker.is_alive()
+        stream, = streams
+        assert stream.close_calls == 1, 'close() and the finalizer must not both close'
+        assert stream.stop_calls == 1
+        assert player._stream is None and not player.playing
+    finally:
+        release.set()
+        worker.join(2)
+        player.close()
+
+
+def test_refresh_device_during_playback_open_keeps_the_reserved_format(monkeypatch):
+    formats = {1: (24000, 1), 2: (48000, 2)}
+    streams, seen, players = [], [], []
+
+    class Output:
+        latency = .04
+
+        def __init__(self, **kwargs):
+            if not seen:
+                player = players[0]
+                seen.append((player.refresh_device(), player.native_rate,
+                             player.native_channels))
+            self.rate = kwargs['samplerate']
+            self.channels = kwargs['channels']
+            self.device = kwargs['device']
+            self.started = self.stopped = self.closed = False
+            streams.append(self)
+
+        @property
+        def active(self):
+            return self.started and not self.stopped and not self.closed
+
+        def start(self):
+            self.started = True
+
+        def write(self, audio):
+            return False
+
+        def stop(self):
+            self.stopped = True
+
+        def abort(self):
+            self.stopped = True
+
+        def close(self):
+            self.closed = True
+
+    def query(device, kind=None):
+        rate, channels = formats[device]
+        return {'default_samplerate': rate, 'max_output_channels': channels}
+
+    monkeypatch.setattr('audio_io.sd.query_devices', query)
+    monkeypatch.setattr('audio_io.sd.OutputStream', Output)
+    monkeypatch.setattr('audio_io.preferred_device', lambda kind: 2)
+
+    player = Player(device=1)
+    players.append(player)
+    player.play_chunks([np.ones(480, np.float32)])
+
+    assert seen == [(False, 24000, 1)], 'refresh must defer while a playback owns its format'
+    assert player._pending_device == 2
+    first, = streams
+    assert (first.rate, first.channels, first.device) == (24000, 1, 1)
+    assert first.closed
+    player.warmup()
+    assert (player.native_rate, player.native_channels) == (48000, 2)
+    assert player._pending_device is None
+    assert (streams[1].rate, streams[1].channels, streams[1].device) == (48000, 2, 2)
+    player.close()
 
 
 class FakeMic:
@@ -338,10 +445,22 @@ def test_local_typed_turn_reports_unsupported_backend_without_repeating_prompt()
         app.close()
 
 
+def make_assistant(**kwargs):
+    return Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(),
+                     client=FakeClient(), floor_mode='deferred', **kwargs)
+
+
 @pytest.fixture
 def assistant():
-    a = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(),
-                  client=FakeClient(), floor_mode='deferred')
+    a = make_assistant()
+    yield a
+    a.close()
+
+
+@pytest.fixture
+def assistant_full(monkeypatch):
+    monkeypatch.setenv('LOCALVOICE_DUPLEX', 'full')
+    a = make_assistant()
     yield a
     a.close()
 
@@ -408,7 +527,7 @@ def test_startup_warms_audio_input_before_mic_starts():
         assert len(client.warm) == 1
         warm = client.warm[0]
         assert warm['first'] is True
-        assert warm['max_tokens'] == 8 and warm['require_audio'] is False
+        assert warm['max_tokens'] == 32 and warm['require_audio'] is False
         assert .5 <= (warm['size'] - 44) / 32000 <= .8
         assert a.status == 'listening' and a._messages == []
         assert any(e['event'] == 'audio_warmup' and e['ok'] for e in a.diagnostics.recent())
@@ -433,6 +552,9 @@ def test_startup_audio_warmup_failure_does_not_block_microphone():
 def test_manual_mode_discards_overlapping_capture_and_resumes(monkeypatch, end_reply):
     monkeypatch.delenv('LOCALVOICE_FLOOR_MODE', raising=False)
     monkeypatch.delenv('LOCALVOICE_EOT_MODEL', raising=False)
+    # This exercises the capture-generation fence, not the shipped half-duplex
+    # speaker guard, which intentionally discards capture while TTS is audible.
+    monkeypatch.setenv('LOCALVOICE_DUPLEX', 'full')
 
     class QueuedMic(FakeMic):
         def __init__(self):
@@ -459,7 +581,8 @@ def test_manual_mode_discards_overlapping_capture_and_resumes(monkeypatch, end_r
                     raise RuntimeError('simulated disconnect')
 
     mic, client, front = QueuedMic(), ControlledClient(), FakeFront()
-    app = Assistant(mic=mic, player=FakePlayer(), front=front, client=client)
+    app = Assistant(mic=mic, player=FakePlayer(), front=front, client=client,
+                    floor_mode='manual')
     try:
         assert app.state()['floor_mode'] == 'manual'
         app._spawn(app._loop)
@@ -510,8 +633,10 @@ def test_manual_mode_discards_overlapping_capture_and_resumes(monkeypatch, end_r
         app.close()
 
 
-def test_mic_processes_barge_in_during_app_playback(assistant):
-    a = assistant
+def test_mic_processes_barge_in_during_app_playback(assistant_full):
+    # Barge-in requires the explicit full-duplex opt-in; the default half-duplex
+    # guard discards microphone blocks while the reply is audible.
+    a = assistant_full
     a._spawn(a._loop)
     job = a.submit_audio(np.ones(8000, np.float32) * .1)
     wait_for(lambda: a.status == 'speaking')
@@ -527,7 +652,7 @@ def test_mic_processes_barge_in_during_app_playback(assistant):
     assert a.client.calls == [True, True]
     assert any(e['event'] == 'barge_confirm' for e in a.diagnostics.recent())
     end = next(e for e in a.diagnostics.recent() if e['event'] == 'speech_end')
-    assert end['pre_roll_ms'] == 250 and 'end_silence_ms' in end
+    assert end['pre_roll_ms'] == 600 and 'end_silence_ms' in end
 
 
 def test_interrupted_local_question_is_carried_into_next_turn_and_reset_clears_it(monkeypatch):
@@ -556,8 +681,8 @@ def test_interrupted_local_question_is_carried_into_next_turn_and_reset_clears_i
         app.close()
 
 
-def test_short_blip_during_playback_restores_gain_without_cancelling(assistant):
-    a = assistant
+def test_short_blip_during_playback_restores_gain_without_cancelling(assistant_full):
+    a = assistant_full
     a._spawn(a._loop)
     job = a.submit_audio(np.ones(8000, np.float32) * .1)
     wait_for(lambda: a.status == 'speaking')
@@ -574,8 +699,8 @@ def test_short_blip_during_playback_restores_gain_without_cancelling(assistant):
                for e in a.diagnostics.recent())
 
 
-def test_valid_barge_ducks_then_confirms_and_starts_a_new_turn(assistant):
-    a = assistant
+def test_valid_barge_ducks_then_confirms_and_starts_a_new_turn(assistant_full):
+    a = assistant_full
     a._spawn(a._loop)
     job = a.submit_audio(np.ones(8000, np.float32) * .1)
     wait_for(lambda: a.status == 'speaking')
@@ -990,6 +1115,247 @@ def test_capture_gain_preserves_loud_speech_without_flattening(monkeypatch):
     assert boosted.clipped_fraction == 0
 
 
+def test_mic_fixed_channel_and_gain_environment_are_honoured(monkeypatch):
+    from audio_io import Mic
+    monkeypatch.setenv('LOCALVOICE_MIC_CHANNEL', '2')
+    monkeypatch.setenv('LOCALVOICE_MIC_GAIN', '2')
+    monkeypatch.setattr('audio_io.sd.query_devices',
+                        lambda *args: dict(default_samplerate=16000,
+                                           max_input_channels=4, hostapi=0))
+    monkeypatch.setattr('audio_io.sd.query_hostapis', lambda *args: {'name': 'Windows WASAPI'})
+    mic = Mic(device=0)
+    assert mic.fixed_channel == 2 and mic.gain == 2.0
+
+    data = np.zeros((320, 4), np.float32)
+    data[:, 2] = .1
+    data[:, 3] = .2
+    mic._cb(data, 320, None, False)
+    captured = mic.q.get()
+    assert mic.best_ch == 2
+    np.testing.assert_allclose(captured, np.full(320, .2, np.float32), atol=1e-6)
+    assert mic.post_gain_clipped_fraction == 0
+
+    # A louder neighbouring channel must not silently steal capture.
+    data[:, 3] = .9
+    mic._cb(data, 320, None, False)
+    np.testing.assert_allclose(mic.q.get(), np.full(320, .2, np.float32), atol=1e-6)
+    assert mic.best_ch == 2 and mic.channel_error is None
+
+    monkeypatch.setenv('LOCALVOICE_MIC_CHANNEL', '9')
+    fallback = Mic(device=0)
+    fallback._cb(data, 320, None, False)
+    assert fallback.best_ch == 0
+    assert 'unavailable' in fallback.channel_error
+
+
+def test_duplex_reset_aec_recreates_the_filter_and_reports_metrics(monkeypatch):
+    class AEC:
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.closed = False
+            self.stream_delay_ms = None
+            AEC.instances.append(self)
+
+        def process(self, near, far):
+            return near * .5
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr('duplex.AudioProcessor', AEC)
+    front = DuplexFrontend(holdoff_s=0, stream_delay_ms=40)
+    front._prob = lambda chunk: 0.0
+    old = front.aec
+    assert old is AEC.instances[0] and old.stream_delay_ms == 40
+    for _ in range(8):
+        front.push_far(np.ones(512, np.float32) * .1)
+        front.update(np.ones(512, np.float32) * .1)
+    metrics = front.echo_metrics()
+    assert metrics['aec'] and metrics['aec_enabled']
+    assert metrics['delay_ms'] == 40
+    assert metrics['far_rms'] == pytest.approx(.1, abs=1e-5)
+    assert metrics['clean_rms'] == pytest.approx(.05, abs=1e-5)
+    assert metrics['residual_level'] == pytest.approx(metrics['clean_rms'])
+    assert metrics['erle_db'] == pytest.approx(6.02, abs=.1)
+    assert metrics['echo_score'] >= 0
+    assert metrics['full_duplex_reliable'] is False
+
+    front.set_delay(120)
+    assert front.echo_metrics()['delay_ms'] == 120
+    assert front.reset_aec() is True
+    assert old.closed and front.aec is not old
+    assert front.aec.stream_delay_ms == 120
+    reset_metrics = front.echo_metrics()
+    assert reset_metrics['erle_db'] == 0 and reset_metrics['far_rms'] == 0
+    assert reset_metrics['aec'] is True
+
+
+def test_duplex_without_aec_reports_unavailable_metrics():
+    front = DuplexFrontend(aec=False)
+    metrics = front.echo_metrics()
+    assert metrics['aec'] is False
+    assert metrics['erle_db'] == 0
+    assert metrics['erle_samples'] == 0
+    assert metrics['full_duplex_reliable'] is False
+    assert front.reset_aec() is False
+
+
+def test_frontend_exposes_standard_and_half_duplex_guard_tails():
+    from duplex import HALF_DUPLEX_ECHO_TAIL_MS, STANDARD_ECHO_TAIL_MS
+
+    front = DuplexFrontend(aec=False)
+    assert STANDARD_ECHO_TAIL_MS == 300
+    assert front.echo_tail_ms == 300
+    assert front.echo_tail_samples == 300 * 16
+    assert HALF_DUPLEX_ECHO_TAIL_MS == 1500
+    assert front.half_duplex_tail_ms == 1500
+    assert front.guard_tail_ms() == 1500
+    assert front.guard_tail_ms(half_duplex=False) == 300
+    long = DuplexFrontend(aec=False, echo_tail_ms=1500, echo_history_ms=1600)
+    assert long.echo_tail_ms == 1500
+    assert long.guard_tail_ms() == 1500
+    assert long.guard_tail_ms(half_duplex=False) == 1500
+
+
+def test_pause_endpoint_is_capped_at_the_completion_limit():
+    from duplex import END_SILENCE_MAX_MS
+
+    assert END_SILENCE_MAX_MS == 2000
+    front = DuplexFrontend(aec=False)
+    assert front.set_end_silence(2000) == 1984
+    assert front.end_chunks * 32 <= 2000
+    with pytest.raises(ValueError):
+        front.set_end_silence(2001)
+    with pytest.raises(ValueError):
+        front.set_end_silence(2201)
+
+
+def feed_echo_frames(front, frames, far=.1, raw=.01):
+    for _ in range(frames):
+        front.push_far(np.full(512, far, np.float32))
+        front.update(np.full(512, raw, np.float32))
+
+
+def measured_front(monkeypatch, *, ratio=.02, far=.1, raw=.01, frames=12):
+    class AEC:
+        def __init__(self, **kwargs):
+            self.stream_delay_ms = None
+
+        def process(self, near, far):
+            return near * ratio
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('duplex.AudioProcessor', AEC)
+    front = DuplexFrontend(holdoff_s=0)
+    front._prob = lambda chunk: 0.0
+    feed_echo_frames(front, frames, far=far, raw=raw)
+    return front
+
+
+def test_full_duplex_reliable_requires_live_aec():
+    front = DuplexFrontend(aec=False, holdoff_s=0)
+    front._prob = lambda chunk: 0.0
+    feed_echo_frames(front, 16)
+    metrics = front.echo_metrics()
+    assert metrics['aec'] is False
+    assert metrics['erle_samples'] == 0
+    assert metrics['full_duplex_reliable'] is False
+
+
+def test_full_duplex_reliable_requires_enough_measured_erle_samples(monkeypatch):
+    front = measured_front(monkeypatch, frames=8)
+    metrics = front.echo_metrics()
+    assert 0 < metrics['erle_samples'] < metrics['min_erle_samples']
+    assert metrics['erle_db'] >= 30
+    assert metrics['residual_level'] <= .01
+    assert metrics['full_duplex_reliable'] is False
+
+    feed_echo_frames(front, 16)
+    metrics = front.echo_metrics()
+    assert metrics['erle_samples'] >= metrics['min_erle_samples']
+    assert metrics['full_duplex_reliable'] is True
+
+
+def test_full_duplex_reliable_rejects_high_residual_level(monkeypatch):
+    front = measured_front(monkeypatch, ratio=.02, far=.1, raw=1.0, frames=16)
+    metrics = front.echo_metrics()
+    assert metrics['erle_db'] >= 30
+    assert metrics['residual_level'] > .01
+    assert metrics['full_duplex_reliable'] is False
+
+
+def test_full_duplex_reliable_rejects_high_residual_ratio(monkeypatch):
+    front = measured_front(monkeypatch, ratio=.06, far=.01, raw=.1, frames=16)
+    metrics = front.echo_metrics()
+    assert metrics['erle_db'] >= 15
+    assert metrics['residual_level'] <= .01
+    assert metrics['residual_ratio'] > .25
+    assert metrics['full_duplex_reliable'] is False
+
+
+def test_full_duplex_reliable_accepts_measured_suppression(monkeypatch):
+    front = measured_front(monkeypatch, ratio=.02, far=.1, raw=.01, frames=16)
+    metrics = front.echo_metrics()
+    assert metrics['aec'] and metrics['aec_error'] is None
+    assert metrics['erle_samples'] >= metrics['min_erle_samples']
+    assert metrics['erle_db'] >= 30
+    assert metrics['residual_level'] <= .01
+    assert metrics['residual_ratio'] <= .25
+    assert metrics['echo_score'] <= .5
+    assert metrics['full_duplex_reliable'] is True
+
+
+def test_aec_reset_clears_failure_and_stale_reliability_samples(monkeypatch):
+    class AEC:
+        fail = False
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.stream_delay_ms = None
+            self.closed = False
+            AEC.instances.append(self)
+
+        def process(self, near, far):
+            if AEC.fail:
+                raise RuntimeError('filter fault')
+            return near * .02
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr('duplex.AudioProcessor', AEC)
+    front = DuplexFrontend(holdoff_s=0)
+    front._prob = lambda chunk: 0.0
+    feed_echo_frames(front, 16)
+    assert front.echo_metrics()['full_duplex_reliable'] is True
+
+    AEC.fail = True
+    front.push_far(np.full(512, .1, np.float32))
+    front.update(np.full(512, .01, np.float32))
+    failed = front.echo_metrics()
+    assert failed['aec_error']
+    assert failed['full_duplex_reliable'] is False
+
+    AEC.fail = False
+    old = front.aec
+    assert front.reset_aec() is True
+    assert old.closed and front.aec is not old
+    reset = front.echo_metrics()
+    assert reset['aec_error'] is None
+    assert reset['erle_samples'] == 0
+    assert reset['erle_db'] == 0
+    assert reset['residual_level'] == 0
+    assert reset['echo_score'] == 0
+    assert reset['full_duplex_reliable'] is False
+
+    feed_echo_frames(front, 16)
+    assert front.echo_metrics()['full_duplex_reliable'] is True
+
+
 def test_echo_cancellation_continues_through_cancelled_playback_tail():
     from duplex import DuplexFrontend
     class AEC:
@@ -1038,6 +1404,31 @@ def test_extended_echo_tail_rejects_delayed_render_without_suppressing_unrelated
     assert onsets(delayed, False), 'The default tail must expose this delayed echo control'
     assert not onsets(delayed, True)
     assert onsets(unrelated, True), 'The longer history must still admit unrelated speech'
+
+def test_full_duplex_calibration_does_not_block_a_voice_only_start():
+    # ERLE can only be measured while a reply is playing. Before any far path
+    # exists, capture must stay usable or a voice-only startup is deadlocked.
+    front = DuplexFrontend(aec=False)
+    front.aec = object()
+    assert front.calibrating() is False
+    front.push_far(np.ones(320, np.float32) * .1)
+    assert front.calibrating() is True
+    front.clear_tail()
+    assert front.calibrating() is False
+
+
+def test_clear_tail_discards_far_and_erle_evidence():
+    front = DuplexFrontend(aec=False)
+    front.aec = object()
+    front.push_far(np.ones(320, np.float32) * .1)
+    front._erle_history.append(12.0)
+    front.erle_db = 12.0
+    front.echo_score = .9
+    front.clear_tail()
+    assert front._far_active is False
+    assert list(front._erle_history) == []
+    assert front.erle_db == 0.0 and front.echo_score == 0.0
+
 
 def test_quiet_echo_residual_does_not_interrupt_but_quiet_user_speech_can():
     class ResidualAEC:

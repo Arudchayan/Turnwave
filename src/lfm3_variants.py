@@ -4,12 +4,18 @@ The model endpoint reports an identifier, not an independently verified hash.
 This module neither launches nor stops a server.
 """
 import json
+import os
 from pathlib import PurePosixPath
 import urllib.error
 import urllib.parse
 import urllib.request
 
 MAX_MODELS_RESPONSE = 65536
+
+
+def _jarvis_enabled():
+    value = os.getenv('LOCALVOICE_JARVIS', '0').strip().lower()
+    return value in ('1', 'true', 'yes', 'on')
 
 
 def local_base(value):
@@ -69,16 +75,50 @@ class VoiceVariants:
 
 
 class GuardedVoiceClient:
-    """Check the last confirmed server-reported ID before every voice request."""
+    """Check the last confirmed server-reported ID before every voice request.
+
+    Instructions are forwarded to the wrapped LFM3 client. A new variant client
+    inherits the last JARVIS instructions because the app builds and wraps a new
+    client when switching models, outside the JARVIS init path.
+    """
+    _shared_instructions = None
+    _shared_text_only = False
+
     def __init__(self, client, config, variant, model_id, on_failure):
-        self._client = client
-        self._config = config
-        self._variant = variant
-        self._model_id = model_id
-        self._on_failure = on_failure
+        object.__setattr__(self, '_client', client)
+        object.__setattr__(self, '_config', config)
+        object.__setattr__(self, '_variant', variant)
+        object.__setattr__(self, '_model_id', model_id)
+        object.__setattr__(self, '_on_failure', on_failure)
+        current = getattr(client, 'instructions', None)
+        if GuardedVoiceClient._shared_instructions is not None and _jarvis_enabled():
+            client.instructions = GuardedVoiceClient._shared_instructions
+        elif current is not None and current != '':
+            GuardedVoiceClient._shared_instructions = current
+        if (GuardedVoiceClient._shared_text_only and _jarvis_enabled()
+                and hasattr(client, 'text_only')):
+            client.text_only = True
 
     def __getattr__(self, name):
         return getattr(self._client, name)
+
+    @property
+    def instructions(self):
+        return getattr(self._client, 'instructions', '')
+
+    @instructions.setter
+    def instructions(self, value):
+        self._client.instructions = value
+        GuardedVoiceClient._shared_instructions = value
+
+    @property
+    def text_only(self):
+        return bool(getattr(self._client, 'text_only', False))
+
+    @text_only.setter
+    def text_only(self, value):
+        self._client.text_only = bool(value)
+        GuardedVoiceClient._shared_text_only = bool(value)
 
     def _guard(self):
         try:

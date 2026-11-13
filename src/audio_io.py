@@ -4,6 +4,7 @@ Mic: 16 kHz mono float32 callback -> bounded queue (drops oldest on overflow,
 so latency can't accumulate). Playback: 24 kHz mono, generation-counter
 cancellation for instant barge-in stops.
 """
+import os
 import queue
 import sys
 import math
@@ -17,6 +18,22 @@ import sounddevice as sd
 
 MIC_RATE = 16000
 PLAY_RATE = 24000
+_UNSET = object()
+
+
+def _device_override(name):
+    """Resolve an explicit endpoint from the environment.
+
+    Numeric values are PortAudio indices; other strings are passed through as
+    device names. An empty value means "follow the system default".
+    """
+    value = os.getenv(name, '').strip()
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value
 
 
 class _CaptureBlock(NamedTuple):
@@ -111,6 +128,27 @@ def _positive_rate(value):
         return None
 
 
+def _env_float(name):
+    """Parse an optional finite float environment value; invalid means unset."""
+    try:
+        value = float(os.getenv(name, ''))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _env_channel(name):
+    """Parse an optional non-negative integer channel index."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def _input_descriptor(index, info, host_name):
     """Normalize query metadata without inventing a device or host identity."""
     index = _device_index(index)
@@ -180,6 +218,66 @@ def preferred_device(kind):
         return None
 
 
+def find_paired_output_device(mic_index=None):
+    """Find the best output device that pairs with the given (or default) microphone.
+
+    If mic_index is a Bluetooth headset (e.g. 'Headset (SOUNDPEATS Air5 Pro)'),
+    pairs with the corresponding 'Headphones (SOUNDPEATS Air5 Pro)' on Windows WASAPI.
+    If mic_index is a laptop array (Intel/Realtek), pairs with the laptop speakers (Realtek WASAPI).
+    Falls back to preferred_device('output').
+    """
+    if mic_index is None:
+        try:
+            mic_index = int(sd.default.device[0])
+        except Exception:
+            return preferred_device('output')
+    try:
+        mic_info = sd.query_devices(mic_index)
+        mic_name = mic_info['name']
+        mic_api = sd.query_hostapis(mic_info['hostapi'])['name']
+    except Exception:
+        return preferred_device('output')
+
+    import re
+    m = re.search(r'\((.*?)\)', mic_name)
+    tag = m.group(1).strip() if m else ''
+
+    best_candidate = None
+    best_score = -1
+
+    for idx, d in enumerate(sd.query_devices()):
+        if int(d.get('max_output_channels', 0)) <= 0:
+            continue
+        try:
+            api = sd.query_hostapis(d['hostapi'])['name']
+        except Exception:
+            api = ''
+        name = d['name']
+        score = 0
+
+        if tag and tag.lower() in name.lower():
+            score += 100
+            if 'headphone' in name.lower() or 'headset' in name.lower():
+                score += 30
+            if api == 'Windows WASAPI':
+                score += 20
+            elif api == mic_api:
+                score += 10
+        elif 'intel' in mic_name.lower() or 'realtek' in mic_name.lower():
+            if 'speaker' in name.lower() and ('realtek' in name.lower() or api == 'Windows WASAPI'):
+                score += 80
+                if api == 'Windows WASAPI':
+                    score += 20
+
+        if score > best_score:
+            best_score = score
+            best_candidate = idx
+
+    if best_candidate is not None and best_score > 0:
+        return best_candidate
+    return preferred_device('output')
+
+
 class Mic:
     """16 kHz mono capture from the system default input.
 
@@ -189,10 +287,20 @@ class Mic:
     Bounded queue drops oldest on overflow so latency can't accumulate.
     """
 
-    def __init__(self, rate=MIC_RATE, device=None, max_buffer_s=0.5, gain=None):
+    def __init__(self, rate=MIC_RATE, device=None, max_buffer_s=0.5, gain=None,
+                 channel=None):
         self.rate = rate
         self.device = device if device is not None else preferred_device('input')
-        self.gain = float(gain) if gain is not None else 1.0
+        env_gain = _env_float('LOCALVOICE_MIC_GAIN') if gain is None else None
+        gain_explicit = gain is not None or env_gain is not None
+        self.gain = (float(gain) if gain is not None
+                     else env_gain if env_gain is not None else 1.0)
+        self.gain = max(0.0, self.gain)
+        self.fixed_channel = (int(channel) if channel is not None
+                              else _env_channel('LOCALVOICE_MIC_CHANNEL'))
+        if self.fixed_channel is not None and self.fixed_channel < 0:
+            self.fixed_channel = None
+        self.channel_error = None
         self._selected_device_identity = None
         dev = self.device
         try:
@@ -212,10 +320,10 @@ class Mic:
             try:
                 host_name = sd.query_hostapis(info['hostapi'])['name']
             except Exception:
-                if gain is None:
+                if not gain_explicit:
                     raise
                 host_name = None
-            if gain is None and host_name != "Windows WASAPI":
+            if not gain_explicit and host_name != "Windows WASAPI":
                 self.gain = 6.0
             identity = _input_descriptor(selected_index, info, host_name)
             output_rate = _positive_rate(self.rate)
@@ -239,6 +347,10 @@ class Mic:
         self.best_ch = 0
         self.dropped_blocks = 0
         self.capture_errors = 0
+        self.pre_gain_clipped_fraction = 0.0
+        self.post_gain_clipped_fraction = 0.0
+        # Backwards-compatible diagnostic name: the fraction that actually
+        # clipped after gain is the operationally useful measurement.
         self.clipped_fraction = 0.0
         self.latency_s = None
         self.effective_gain = self.gain
@@ -260,12 +372,24 @@ class Mic:
         if data.ndim == 1:
             data = data[:, None]
         ch = data.shape[1]
-        e = (data ** 2).mean(axis=0) + 1e-12
-        if self._ch_energy is None or len(self._ch_energy) != ch:
-            self._ch_energy = e
+        if self.fixed_channel is not None:
+            # A configured channel is an explicit routing decision. Never let
+            # the per-block energy tracker silently move capture to another
+            # channel (some arrays expose intermittent dead/noisy channels).
+            if self.fixed_channel < ch:
+                self.best_ch = self.fixed_channel
+                self.channel_error = None
+            else:
+                self.best_ch = 0
+                self.channel_error = ('LOCALVOICE_MIC_CHANNEL %d unavailable on '
+                                      '%d-channel capture' % (self.fixed_channel, ch))
         else:
-            self._ch_energy = 0.98 * self._ch_energy + 0.02 * e
-        self.best_ch = int(np.argmax(self._ch_energy))
+            e = (data ** 2).mean(axis=0) + 1e-12
+            if self._ch_energy is None or len(self._ch_energy) != ch:
+                self._ch_energy = e
+            else:
+                self._ch_energy = 0.98 * self._ch_energy + 0.02 * e
+            self.best_ch = int(np.argmax(self._ch_energy))
         mono_native = data[:, self.best_ch].copy()
         # resample native -> 16k
         n_out = int(len(mono_native) * self.rate / self.native_rate)
@@ -276,7 +400,9 @@ class Mic:
         peak = float(np.max(np.abs(mono)))
         self.effective_gain = min(self.gain, .95 / max(peak, 1e-6))
         amplified = mono * self.effective_gain
-        self.clipped_fraction = float(np.mean(np.abs(mono) >= .999))
+        self.pre_gain_clipped_fraction = float(np.mean(np.abs(mono) >= .999))
+        self.post_gain_clipped_fraction = float(np.mean(np.abs(amplified) >= .999))
+        self.clipped_fraction = self.post_gain_clipped_fraction
         mono = np.clip(amplified, -1.0, 1.0)
         self.level = float(np.sqrt(np.mean(mono ** 2) + 1e-12))
         if generation is not None:
@@ -340,6 +466,46 @@ class Mic:
         return np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
 
 
+def _prebuffer_chunks(chunks, samples):
+    """Hold a short prefix so playback starts with a cushion against gaps.
+
+    The generator preserves every source sample and its order. A target of zero
+    is a pass-through for callers that want the immediate legacy behavior.
+    """
+    samples = max(0, int(samples))
+    if samples == 0:
+        yield from chunks
+        return
+    buffer = []
+    total = 0
+    for chunk in chunks:
+        if total < samples:
+            buffer.append(chunk)
+            total += len(chunk)
+            continue
+        if buffer:
+            yield np.concatenate(buffer)
+            buffer = []
+            total = 0
+        yield chunk
+    if buffer:
+        yield np.concatenate(buffer)
+
+
+def _release_stream(stream):
+    """Stop and close a stream nobody owns anymore; cleanup errors are moot."""
+    if stream is None:
+        return
+    try:
+        stream.stop()
+    except Exception:
+        pass
+    try:
+        stream.close()
+    except Exception:
+        pass
+
+
 class Player:
     """Low-latency playback with exact sample counts and immediate abort.
 
@@ -351,10 +517,23 @@ class Player:
     Gain targets are thread-safe and applied to each 20 ms piece before the
     echo-reference callback and before device resampling, so the reference
     always matches what is actually sent to the speaker.
+
+    A warmup stream is reused for the first playback when its device/format
+    snapshot still matches, avoiding one open on the first reply. A completed
+    playback then closes its stream instead of keeping it warm across turns:
+    close is the only portable operation that both truncates the device's
+    buffered tail and surfaces a lost/closed endpoint to the app, and keeping a
+    handle open hid those failures. The same device query/format is cached so
+    later turns only pay the open/close cost, not rediscovery.
     """
-    def __init__(self, rate=PLAY_RATE, device=None):
+    def __init__(self, rate=PLAY_RATE, device=None, mic_device=None):
         self.rate = rate
-        self.device = device if device is not None else preferred_device('output')
+        env_override = _device_override('LOCALVOICE_OUTPUT_DEVICE')
+        self._fixed_device = env_override is not None
+        self.device = (device if device is not None
+                       else env_override if env_override is not None
+                       else find_paired_output_device(mic_device))
+        self.device_name = None
         self.native_rate = rate
         self.native_channels = 1
         self._configure_device(self.device)
@@ -362,35 +541,155 @@ class Player:
         self._gen = 0
         self._lock = threading.Lock()
         self._stream = None
+        # Every published stream has an opaque ownership token. A playback or
+        # close() may stop/close a stream only while it still owns the token;
+        # detaching the token is atomic with removing the handle. This prevents
+        # both paths from closing the same device handle.
+        self._stream_token = None
+        self._stream_format = None
+        self._stream_dirty = False
+        self._pending_device = None
+        # True from the moment a playback reserves a format snapshot until its
+        # finalizer runs. refresh_device() must not publish a different format
+        # in that window, even before the first device write.
+        self._write_active = False
         self.playing = False
-        self._target_gain = 1.0
         self._gain = 1.0
         self._gain_target = 1.0
         self._gain_step = 0.0
+        self.close_error = None
 
     def _configure_device(self, device):
         try:
             info = sd.query_devices(device, 'output')
             self.device = device
+            self.device_name = info.get('name')
             self.native_rate = int(info['default_samplerate'])
             self.native_channels = min(2, max(1, int(info['max_output_channels'])))
             return True
         except Exception:
             return False
 
-    def refresh_device(self):
-        cand = preferred_device('output')
-        if cand is not None:
-            self._configure_device(cand)
+    def _publish_stream_locked(self, stream):
+        """Publish a stream handle with a fresh ownership token."""
+        self._stream = stream
+        self._stream_token = object()
+        self._stream_format = (self.device, self.native_rate, self.native_channels)
+        self._stream_dirty = False
+        return self._stream_token
 
-    def _open_stream(self):
+    def _detach_stream_locked(self, stream=None, token=None):
+        """Atomically remove a stream handle if it matches the caller.
+
+        Returns the detached handle (or None). ``token`` is the stricter
+        ownership check used by playback finalizers; ``stream`` alone is for
+        callers that only need to know the current handle.
+        """
+        current = self._stream
+        if current is None or (stream is not None and current is not stream):
+            return None
+        if token is not None and self._stream_token is not token:
+            return None
+        self._stream = None
+        self._stream_token = None
+        self._stream_format = None
+        return current
+
+    def _apply_device_locked(self, device):
+        """Change the device/format and release an incompatible stream.
+
+        Caller holds ``_lock`` and guarantees no playback is active. The warm
+        stream survives when the format is unchanged; a format change
+        invalidates the handle.
+        """
+        before = (self.device, self.native_rate, self.native_channels)
+        if not self._configure_device(device):
+            return False
+        after = (self.device, self.native_rate, self.native_channels)
+        self._pending_device = None
+        if after != before:
+            stream = self._detach_stream_locked()
+            self._stream_dirty = True
+            _release_stream(stream)
+        return True
+
+    def _apply_pending_device_locked(self):
+        if (self._pending_device is not None and not self.playing
+                and not self._write_active):
+            device, self._pending_device = self._pending_device, None
+            return self._apply_device_locked(device)
+        return False
+
+    def refresh_device(self, mic_device=None):
+        """Pick up a changed system output endpoint or paired mic endpoint without breaking playback.
+
+        While a reply is writing, the format snapshot of that playback must not
+        move under it. The request is remembered and applied before the next
+        playback/warmup; otherwise the device/format is changed immediately and
+        an incompatible warm stream is released.
+        """
+        if self._fixed_device:
+            return False
+        cand = find_paired_output_device(mic_device) if mic_device is not None else preferred_device('output')
+        if cand is None:
+            cand = preferred_device('output')
+        if cand is None:
+            return False
+        with self._lock:
+            if self.playing or self._write_active:
+                # A playback has already reserved its format snapshot, even if
+                # the device write has not started yet. Applying the new format
+                # now would move the published format under that playback.
+                self._pending_device = cand
+                return False
+            return self._apply_device_locked(cand)
+
+    def warmup(self):
+        """Open and start the output stream before the first reply.
+
+        A live stream makes this a no-op. A warm stream is reused by the next
+        playback when its format still matches. An aborted/stopped handle is
+        dirty and is replaced so a later warmup cannot inherit a cancelled
+        device buffer.
+        """
+        with self._lock:
+            self._apply_pending_device_locked()
+            stream = self._stream
+            try:
+                active = (stream is not None and not self._stream_dirty
+                          and bool(stream.active))
+            except Exception:
+                active = stream is not None and not self._stream_dirty
+            if active:
+                return
+            stream = self._detach_stream_locked()
+            self._stream_dirty = True
+            _release_stream(stream)
+            stream, rate, channels, device = self._open_stream()
+            self.device, self.native_rate, self.native_channels = device, rate, channels
+            self._publish_stream_locked(stream)
+            self.stats['latency_s'] = float(getattr(stream, 'latency', 0))
+
+    def _open_stream(self, rate=None, channels=None, device=_UNSET):
+        """Open a stream for an explicit format snapshot.
+
+        Returns ``(stream, rate, channels, device)`` so the caller can keep the
+        format of one playback fixed even if a fallback endpoint is selected.
+        """
+        rate = int(self.native_rate if rate is None else rate)
+        channels = int(self.native_channels if channels is None else channels)
+        selected = self.device if device is _UNSET else device
         try:
-            stream = sd.OutputStream(samplerate=self.native_rate, channels=self.native_channels,
-                                     dtype='float32', device=self.device,
-                                     blocksize=round(self.native_rate * .02), latency='low')
+            stream = sd.OutputStream(samplerate=rate, channels=channels,
+                                     dtype='float32', device=selected,
+                                     blocksize=round(rate * .02), latency='low')
             stream.start()
-            return stream
+            return stream, rate, channels, selected
         except sd.PortAudioError as primary_err:
+            if self._fixed_device:
+                # An explicit output choice must never silently fall back to a
+                # different endpoint (for example a paired Bluetooth headset).
+                raise primary_err
             candidates = []
             pref = preferred_device('output')
             if pref is not None:
@@ -409,24 +708,21 @@ class Player:
                 pass
             candidates.append(None)
             for cand in candidates:
-                if cand == self.device and cand is not None:
+                if cand == selected and cand is not None:
                     continue
                 try:
                     info = sd.query_devices(cand, 'output')
-                    rate = int(info['default_samplerate'])
-                    channels = min(2, max(1, int(info['max_output_channels'])))
+                    cand_rate = int(info['default_samplerate'])
+                    cand_channels = min(2, max(1, int(info['max_output_channels'])))
                 except Exception:
-                    rate, channels = self.rate, 1
+                    cand_rate, cand_channels = rate, 1
                 stream = None
                 try:
-                    stream = sd.OutputStream(samplerate=rate, channels=channels,
+                    stream = sd.OutputStream(samplerate=cand_rate, channels=cand_channels,
                                              dtype='float32', device=cand,
-                                             blocksize=round(rate * .02), latency='low')
+                                             blocksize=round(cand_rate * .02), latency='low')
                     stream.start()
-                    self.device = cand
-                    self.native_rate = rate
-                    self.native_channels = channels
-                    return stream
+                    return stream, cand_rate, cand_channels, cand
                 except Exception:
                     if stream is not None:
                         try:
@@ -443,7 +739,7 @@ class Player:
             return self._gain_target
         gain = max(0.0, min(1.0, gain))
         with self._lock:
-            self._gain_target = self._target_gain = gain
+            self._gain_target = gain
             samples = max(1, round(self.rate * max(0.0, ramp_ms) / 1000))
             if samples == 1:
                 self._gain, self._gain_step = gain, 0.0
@@ -472,27 +768,78 @@ class Player:
             self._gen += 1
             stream = self._stream
             self.playing = False
-            self._target_gain = self._gain_target = self._gain = 1.0
+            self._write_active = False
+            self._stream_dirty = True
+            self._gain_target = self._gain = 1.0
             self._gain_step = 0.0
         if stream is not None:
             try:
                 stream.abort()
+            except AttributeError:
+                # Minimal test/alternate stream objects may only implement the
+                # graceful stop primitive.
+                try:
+                    stream.stop()
+                except sd.PortAudioError:
+                    pass
             except sd.PortAudioError:
                 pass
 
-    def play_chunks(self, chunk_iter, cancel=None, on_play=None, on_start=None, on_written=None):
-        if cancel is not None and cancel.is_set():
-            return
+    def close(self):
+        """Stop and close the output stream atomically, even during playback.
+
+        Holding ``_lock`` prevents another playback/warmup from publishing or
+        replacing the handle while it is being torn down. Playback writes do
+        not hold the lock, so abort/stop wakes a blocked write first.
+        """
         with self._lock:
             self._gen += 1
+            self.playing = False
+            self._write_active = False
+            stream = self._detach_stream_locked()
+            self._stream_dirty = True
+            self._pending_device = None
+            self._gain_target = self._gain = 1.0
+            self._gain_step = 0.0
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception as exc:
+                    self.close_error = str(exc)
+                try:
+                    stream.close()
+                except Exception as exc:
+                    self.close_error = str(exc)
+
+    def play_chunks(self, chunk_iter, cancel=None, on_play=None, on_start=None,
+                    on_written=None, prebuffer_ms=None):
+        if cancel is not None and cancel.is_set():
+            return
+        if prebuffer_ms is None:
+            prebuffer_ms = getattr(self, 'prebuffer_ms', 0)
+        if prebuffer_ms:
+            chunk_iter = _prebuffer_chunks(chunk_iter, round(self.rate * prebuffer_ms / 1000))
+        with self._lock:
+            self._apply_pending_device_locked()
+            self._gen += 1
             generation = self._gen
-            self._target_gain = 1.0
+            # Reserve the whole playback lifecycle, not only the period after
+            # the stream handle is published. A refresh between this snapshot
+            # and the first write is deferred instead of moving the format.
+            self._write_active = True
+            # One playback owns one format snapshot. A deferred refresh or a
+            # concurrent device change cannot move these under a device write.
+            rate = int(self.native_rate)
+            channels = int(self.native_channels)
+            device = self.device
             self._gain = 1.0
             self._gain_target = 1.0
             self._gain_step = 0.0
 
         stream = None
+        stream_token = None
         started = False
+        completed = False
         self.stats = dict(underflows=0, source_samples=0, device_samples=0, max_gap_ms=0.0, latency_s=None)
         previous_write = None
         previous_duration = 0.0
@@ -505,13 +852,53 @@ class Player:
                     if obsolete or (cancel is not None and cancel.is_set()):
                         return
                     if stream is None:
-                        stream = self._open_stream()
                         with self._lock:
-                            if generation != self._gen:
+                            existing = self._stream
+                            reusable = (existing is not None
+                                        and self._stream_token is not None
+                                        and not self._stream_dirty
+                                        and self._stream_format == (device, rate, channels))
+                            try:
+                                reusable = reusable and bool(existing.active)
+                            except Exception:
+                                reusable = False
+                            if reusable:
+                                stream = existing
+                                stream_token = self._stream_token
+                                self.playing = True
+                                old = None
+                            else:
+                                old = self._detach_stream_locked()
+                                self._stream_dirty = True
+                        if stream is not None:
+                            self.stats['latency_s'] = float(getattr(stream, 'latency', 0))
+                        else:
+                            _release_stream(old)
+                            candidate, cand_rate, cand_channels, cand_device = self._open_stream(
+                                rate, channels, device)
+                            with self._lock:
+                                stale = generation != self._gen
+                                if stale:
+                                    displaced = None
+                                else:
+                                    # warmup() or another playback may have
+                                    # opened a stream while this one was
+                                    # opening. Detach it and take ownership of
+                                    # the candidate instead of overwriting the
+                                    # only handle and leaking a running device.
+                                    displaced = self._detach_stream_locked()
+                                    self.device = cand_device
+                                    self.native_rate = cand_rate
+                                    self.native_channels = cand_channels
+                                    stream_token = self._publish_stream_locked(candidate)
+                                    self.playing = True
+                            if stale:
+                                _release_stream(candidate)
                                 return
-                            self._stream = stream
-                            self.playing = True
-                        self.stats['latency_s'] = float(getattr(stream, 'latency', 0))
+                            _release_stream(displaced)
+                            stream = candidate
+                            rate, channels, device = cand_rate, cand_channels, cand_device
+                            self.stats['latency_s'] = float(getattr(stream, 'latency', 0))
                     source = audio[offset:offset + 480]
                     piece = self._render_gain(source)
 
@@ -529,13 +916,13 @@ class Player:
                         return
                     try:
                         device_audio = piece
-                        if self.native_rate != self.rate and len(piece):
-                            positions = np.arange(round(len(piece) * self.native_rate / self.rate)) * self.rate / self.native_rate
+                        if rate != self.rate and len(piece):
+                            positions = np.arange(round(len(piece) * rate / self.rate)) * self.rate / rate
                             tail = np.clip(2.0 * float(piece[-1]) - float(piece[-2]), -1.0, 1.0) if len(piece) > 1 else float(piece[-1])
                             ext = np.append(piece, np.float32(tail))
                             device_audio = np.interp(positions, np.arange(len(ext)), ext).astype(np.float32)
-                        if self.native_channels > 1:
-                            device_audio = np.repeat(device_audio[:, None], self.native_channels, axis=1)
+                        if channels > 1:
+                            device_audio = np.repeat(device_audio[:, None], channels, axis=1)
                         now = time.perf_counter()
                         if previous_write is not None:
                             gap = max(0, now - previous_write - previous_duration)
@@ -557,18 +944,34 @@ class Player:
                         raise
             if stream is not None:
                 with self._lock:
-                    uninterrupted = generation == self._gen
+                    uninterrupted = (generation == self._gen
+                                     and self._stream is stream
+                                     and self._stream_token is stream_token)
                 if uninterrupted:
                     stream.stop()
+                    completed = True
         finally:
             try:
                 if stream is not None:
-                    stream.close()
+                    with self._lock:
+                        # Only the current token owner may close the handle.
+                        # close()/stop() may already have detached and released
+                        # it; in that case this finalizer must not touch it.
+                        owned = (self._stream is stream
+                                 and self._stream_token is stream_token)
+                        if owned:
+                            self._detach_stream_locked(stream, stream_token)
+                    if owned and completed:
+                        # A normal completion owns the close: propagate device
+                        # loss instead of hiding it, and truncate the buffered
+                        # tail before the next turn can reuse the endpoint.
+                        stream.close()
+                    elif owned:
+                        _release_stream(stream)
             finally:
-                # A device-close error must remain visible to the caller,
-                # but cannot leave this completed playback marked active.
+                # A device-close error must remain visible to the caller, but
+                # cannot leave this completed playback marked active.
                 with self._lock:
-                    if self._stream is stream:
-                        self._stream = None
                     if generation == self._gen:
                         self.playing = False
+                        self._write_active = False

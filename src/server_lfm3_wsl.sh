@@ -24,7 +24,7 @@ EXTRA_FLAGS=()
 [[ "${MMOFFLOAD:-1}" == 0 ]] && EXTRA_FLAGS+=(--no-mmproj-offload)
 [[ "${JINJA:-0}" == 1 ]] && EXTRA_FLAGS+=(--jinja)
 exec "$RUNNER_DIR/llama-server" -m "$MODEL" -mm "$PROJECTOR" \
-  --reasoning off --temp "${LOCALVOICE_TEMP:-0.7}" --top-k 40 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 \
+  --reasoning off --no-reasoning-preserve --temp "${LOCALVOICE_TEMP:-0.7}" --top-k 40 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 \
   -ngl "${NGL:-99}" -np "${LOCALVOICE_PARALLEL:-1}" \
   --flash-attn "${LOCALVOICE_FLASH_ATTN:-on}" --cache-type-k "${LOCALVOICE_KV_TYPE:-q8_0}" --cache-type-v "${LOCALVOICE_KV_TYPE:-q8_0}" \
   --ctx-size "${LOCALVOICE_CONTEXT_SIZE:-${CTX:-4096}}" \

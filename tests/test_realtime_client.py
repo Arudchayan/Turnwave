@@ -122,6 +122,87 @@ def test_stream_cancellation_sends_response_cancel():
     assert any(event['type'] == 'response.cancel' for event in ws.sent)
 
 
+def test_silent_realtime_stream_hits_total_deadline_and_reconnects():
+    ws = FakeSocket([])
+    client = client_with(ws)
+    client.deadline_s = .05
+    turn = Turn()
+    client.chat_turn(wav16k_bytes(np.ones(160, np.float32) * .1), turn, first=True)
+    assert 'timed out' in turn.error.lower()
+    assert turn.done.is_set()
+    assert ws.closed
+    assert client._ws is None
+    assert client.request_lock.acquire(blocking=False)
+    client.request_lock.release()
+
+
+def test_realtime_total_deadline_expires_during_continuous_events():
+    class ChattySocket(FakeSocket):
+        def recv(self):
+            return json.dumps({'type': 'response.created',
+                               'response': {'status': 'in_progress'}})
+
+    ws = ChattySocket()
+    client = client_with(ws)
+    client.deadline_s = .05
+    turn = Turn()
+    client.chat_turn(wav16k_bytes(np.ones(160, np.float32) * .1), turn, first=True)
+    assert 'timed out' in turn.error.lower()
+    assert turn.done.is_set() and ws.closed and client._ws is None
+
+
+def test_silent_realtime_handshake_hits_total_deadline(monkeypatch):
+    ws = FakeSocket([])
+    monkeypatch.setattr(realtime_client.websocket, 'create_connection',
+                        lambda *args, **kwargs: ws)
+    client = RealtimeClient('ws://127.0.0.1:8090/v1/realtime')
+    client.connect_deadline_s = .05
+    turn = Turn()
+    client.chat_turn(wav16k_bytes(np.ones(160, np.float32) * .1), turn, first=True)
+    assert 'timed out' in turn.error.lower()
+    assert turn.done.is_set()
+    assert ws.closed and client._ws is None
+    assert client.request_lock.acquire(blocking=False)
+    client.request_lock.release()
+
+
+@pytest.mark.parametrize('audio', [False, True])
+@pytest.mark.parametrize('status', ['failed', 'cancelled'])
+def test_realtime_done_error_status_keeps_partial_audio(status, audio):
+    events = []
+    if audio:
+        events.append(pcm_event(2400))
+    events.append({'type': 'response.done', 'response': {
+        'status': status,
+        'status_details': {'error': {'message': 'backend said ' + status}}}})
+    turn = Turn()
+    client_with(FakeSocket(events)).chat_turn(
+        wav16k_bytes(np.ones(160, np.float32) * .1), turn, first=True)
+    assert turn.error == 'backend said ' + status
+    assert turn.done.is_set()
+    assert turn.audio_samples == (2400 if audio else 0)
+
+
+@pytest.mark.parametrize('audio', [False, True])
+def test_realtime_done_incomplete_marks_length_and_keeps_partial_audio(audio):
+    events = []
+    if audio:
+        events.append(pcm_event(2400))
+    events.append({'type': 'response.done',
+                   'response': {'status': 'incomplete'}})
+    turn = Turn()
+    client_with(FakeSocket(events)).chat_turn(
+        wav16k_bytes(np.ones(160, np.float32) * .1), turn, first=True)
+    assert turn.finish_reason == 'length'
+    assert turn.truncated
+    assert turn.done.is_set()
+    assert turn.audio_samples == (2400 if audio else 0)
+    if audio:
+        assert turn.error is None
+    else:
+        assert 'length limit before producing audio' in turn.error
+
+
 def test_audio_input_resamples_to_16k():
     import io, wave
     samples = np.ones(2400, dtype='<i2')
@@ -133,6 +214,32 @@ def test_audio_input_resamples_to_16k():
         w.writeframes(samples.tobytes())
     pcm = RealtimeClient._audio_input(RealtimeClient.__new__(RealtimeClient), buf.getvalue())
     assert len(pcm) == 1600 * 2
+
+
+def test_invalid_wav_sets_error_and_done_without_connecting():
+    client = RealtimeClient('ws://127.0.0.1:8090/v1/realtime')
+    client._connect = lambda *args, **kwargs: pytest.fail('Unexpected connection')
+    observed = []
+    turn = Turn()
+    turn.request_observer = observed.append
+    client.chat_turn(b'this is not a wav file', turn, first=True)
+    assert turn.error and 'RIFF' in turn.error
+    assert turn.done.is_set()
+    assert not observed
+    assert client._ws is None
+    assert client.request_lock.acquire(blocking=False)
+    client.request_lock.release()
+
+
+def test_truncated_wav_sets_error_and_releases_the_request_lock():
+    client = RealtimeClient('ws://127.0.0.1:8090/v1/realtime')
+    client._connect = lambda *args, **kwargs: pytest.fail('Unexpected connection')
+    turn = Turn()
+    good = wav16k_bytes(np.ones(1600, np.float32) * .1)
+    client.chat_turn(good[:20], turn, first=True)
+    assert turn.error and turn.done.is_set()
+    assert client.request_lock.acquire(blocking=False)
+    client.request_lock.release()
 
 
 def test_health_rejects_a_closed_port():

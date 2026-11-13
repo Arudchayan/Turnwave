@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,7 +79,7 @@ WEATHER_TOOL = {"type": "function", "function": {
 
 STATUS_TOOL = {"type": "function", "function": {
     "name": "system_status",
-    "description": "Refresh live local hardware status (GPU, VRAM, temperature, disk) if explicitly asked for a fresh re-check; current snapshot is already in your system prompt.",
+    "description": "Refresh live local hardware status (GPU, VRAM, temperature, RAM, CPU, disk) if explicitly asked for a fresh re-check; current snapshot is already in your system prompt.",
     "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
 
 REMEMBER_TOOL = {"type": "function", "function": {
@@ -93,6 +94,11 @@ RECALL_TOOL = {"type": "function", "function": {
     "description": "Search saved facts and preferences from memory.",
     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                    "additionalProperties": False}}}
+
+CLEAR_MEMORY_TOOL = {"type": "function", "function": {
+    "name": "clear_memory",
+    "description": "Erase all saved memories only when the user explicitly asks to clear, forget, erase, or wipe memory.",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
 
 EXPERT_TOOL = {"type": "function", "function": {
     "name": "consult_expert",
@@ -111,7 +117,8 @@ PERSONA_TOOL = {"type": "function", "function": {
         "persona": {"type": "string", "enum": ["jarvis", "direct", "natural", "concise", "storyteller"]}},
         "required": ["persona"], "additionalProperties": False}}}
 
-LOCAL_TOOLS = [TIME_TOOL, WEATHER_TOOL, STATUS_TOOL, REMEMBER_TOOL, RECALL_TOOL, EXPERT_TOOL, PERSONA_TOOL]
+LOCAL_TOOLS = [TIME_TOOL, WEATHER_TOOL, STATUS_TOOL, REMEMBER_TOOL, RECALL_TOOL,
+               CLEAR_MEMORY_TOOL, EXPERT_TOOL, PERSONA_TOOL]
 
 _WMO_CODES = {
     0: 'Clear sky', 1: 'Mainly clear', 2: 'Partly cloudy', 3: 'Overcast',
@@ -170,6 +177,17 @@ def _valid_search_url(url, query):
 # establish topical relevance, freshness, or factual accuracy.
 _QUERY_GENERIC = frozenset(('what','when','where','which','who','how','many','much','the','and','for','from','with','about','latest','current','today','released','release','episodes','episode','series','show','shows','television','movie','film','count','number','now','far','results','information','news','please','tell','find','have','has','been','does','this','that','there','into','their','your','quested'))
 
+_MEMORY_QUERY_GENERIC = frozenset((
+    'a', 'an', 'the', 'and', 'or', 'for', 'from', 'with', 'about', 'of', 'to',
+    'in', 'on', 'at', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+    'do', 'did', 'does', 'can', 'could', 'would', 'will', 'shall', 'should',
+    'what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how',
+    'remember', 'recall', 'memory', 'memories', 'saved', 'save', 'fact',
+    'facts', 'tell', 'show', 'give', 'me', 'you', 'your', 'my', 'our',
+    'please', 'sir', 'anything', 'something', 'everything', 'know', 'thing',
+    'things', 'that', 'this', 'these', 'those', 'it', 'them', 'i', 'we',
+))
+
 
 def _search_matches_query(query, result):
     without_sites = re.sub(r'(?i)\bsite\s*:\s*[^\s]+', ' ', query)
@@ -216,8 +234,10 @@ def _text_web_search_call(content):
 
 
 def _clean_spoken_text(text):
-    """Strip markdown decorations and stage directions so TTS speaks cleanly."""
-    cleaned = _MD_CODE.sub(lambda m: m.group(1) or '', str(text or ''))
+    """Strip reasoning blocks, markdown decorations, and stage directions so TTS speaks cleanly."""
+    from client import strip_think_tags
+    raw, _ = strip_think_tags(text)
+    cleaned = _MD_CODE.sub(lambda m: m.group(1) or '', raw)
     cleaned = _BRACKET_META.sub(' ', cleaned)
     cleaned = _MD_BOLD.sub(r'\2', cleaned)
     cleaned = _STAGE_DIR.sub(' ', cleaned)
@@ -278,6 +298,7 @@ class AgentClient:
         self.memory_path = Path(memory_path) if memory_path else None
         self._memories = self._load_memories()
         self._hw_cache = (0.0, {})
+        self._cpu_sample = None
         self._pool = (urllib3.PoolManager(timeout=urllib3.Timeout(total=self.timeout), retries=False, maxsize=6)
                       if urllib3 is not None else None)
         self.last_trace = None
@@ -285,25 +306,176 @@ class AgentClient:
         key_name = 'OPENCODE_GO_API_KEY' if provider == 'go' else 'OPENCODE_ZEN_API_KEY'
         self.configuration_error = None if self._key else f'Set {key_name} to use cloud conversation.'
 
-    def _load_memories(self):
-        if self.memory_path is None or not self.memory_path.exists():
-            return []
-        try:
-            items = json.loads(self.memory_path.read_text(encoding='utf-8'))
-            if isinstance(items, list):
-                return [m for m in items if isinstance(m, dict) and isinstance(m.get('fact'), str)][-50:]
-        except Exception:
-            pass
-        return []
+    @staticmethod
+    def _fold(text):
+        """Casefold and strip accents so cafe/café and Zürich/Zurich match."""
+        value = unicodedata.normalize('NFKD', str(text or '').casefold())
+        return ''.join(char for char in value if not unicodedata.combining(char))
 
-    def _save_memories(self):
+    @classmethod
+    def _memory_key(cls, text):
+        return re.sub(r'[^\w]+', ' ', cls._fold(text)).strip()
+
+    @classmethod
+    def _word_tokens(cls, text):
+        tokens = re.findall(r'[^\W_]+', cls._fold(text), flags=re.UNICODE)
+        out = set()
+        for token in tokens:
+            if len(token) >= 2:
+                out.add(token)
+                if len(token) > 3 and token.endswith('s'):
+                    out.add(token[:-1])
+        return out
+
+    @classmethod
+    def _stem_variants(cls, token):
+        """Small, deterministic morphology expansion for recall matching."""
+        variants = {token}
+        if len(token) > 4:
+            if token.endswith('ies'):
+                variants.add(token[:-3] + 'y')
+            if token.endswith('es'):
+                variants.add(token[:-2])
+            if token.endswith('s'):
+                variants.add(token[:-1])
+            if token.endswith('ed'):
+                variants.add(token[:-2])
+                variants.add(token[:-1])
+                if len(token) > 5 and token[-3] == token[-4]:
+                    variants.add(token[:-3])
+            if token.endswith('ing'):
+                stem = token[:-3]
+                variants.add(stem)
+                variants.add(stem + 'e')
+                if len(stem) > 3 and stem[-1] == stem[-2]:
+                    variants.add(stem[:-1])
+        return {variant for variant in variants if len(variant) >= 2}
+
+    def _memory_paths(self):
         if self.memory_path is None:
-            return
+            return []
+        paths = [self.memory_path]
+        name = self.memory_path.name.casefold()
+        companion_name = ('agent_memory.json' if name == 'jarvis_memory.json'
+                          else 'jarvis_memory.json' if name == 'agent_memory.json'
+                          else None)
+        if companion_name:
+            paths.append(self.memory_path.with_name(companion_name))
+        return paths
+
+    def _load_memories(self):
+        merged = {}
+        for path in self._memory_paths():
+            if not path.exists():
+                continue
+            try:
+                items = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get('fact'), str):
+                    continue
+                key = self._memory_key(item['fact'])
+                if not key:
+                    continue
+                previous = merged.get(key)
+                if previous is None or str(item.get('saved_at') or '') >= str(
+                        previous.get('saved_at') or ''):
+                    merged[key] = item
+        ordered = sorted(merged.values(),
+                         key=lambda item: str(item.get('saved_at') or ''))
+        return ordered[-50:]
+
+    def _merge_memories(self):
+        """Merge this client's list with facts written by the other JARVIS mode."""
+        merged = {}
+        for item in self._load_memories():
+            key = self._memory_key(item.get('fact'))
+            if key:
+                merged[key] = item
+        for item in self._memories:
+            key = self._memory_key(item.get('fact'))
+            if key:
+                merged[key] = item
+        ordered = sorted(merged.values(),
+                         key=lambda item: str(item.get('saved_at') or ''))
+        return ordered[-50:]
+
+    def _save_memories(self, merge=True):
+        """Write memory atomically to every companion file.
+
+        Returns ``(ok, error, warnings)``. Companion files are merged on read,
+        so a partial write can resurrect a cleared fact. The write is therefore
+        all-or-nothing: if any file cannot be written, files already replaced
+        are restored to the previous snapshot and ``ok`` is false.
+        """
+        if merge and self.memory_path is not None:
+            self._memories = self._merge_memories()
+        paths = self._memory_paths()
+        if not paths:
+            return True, None, []
+        existed = {path: path.exists() for path in paths}
+        # Roll back to the durable pre-write snapshot, not to the caller's
+        # already-mutated in-memory list.
+        before = self._load_memories()
+
+        def serialize(items):
+            return json.dumps(items[-50:], indent=2, ensure_ascii=False)
+
         try:
-            self.memory_path.parent.mkdir(parents=True, exist_ok=True)
-            self.memory_path.write_text(json.dumps(self._memories[-50:], indent=2, ensure_ascii=False), encoding='utf-8')
-        except Exception:
-            pass
+            data = serialize(self._memories)
+        except (TypeError, ValueError):
+            return False, 'Memory could not be serialized', []
+
+        def write(path, payload):
+            temp = None
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temp = path.with_name(path.name + '.tmp-' + uuid.uuid4().hex)
+                with open(temp, 'w', encoding='utf-8', newline='\n') as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp, path)
+                return None
+            except OSError as exc:
+                if temp is not None:
+                    try:
+                        temp.unlink()
+                    except OSError:
+                        pass
+                return ('Memory file could not be written: ' +
+                        type(exc).__name__)
+
+        written = []
+        for path in paths:
+            error = write(path, data)
+            if not error:
+                written.append(path)
+                continue
+            rollback_error = None
+            if written:
+                previous = serialize(before)
+                for restored in written:
+                    if existed.get(restored):
+                        restore_error = write(restored, previous)
+                    else:
+                        restore_error = None
+                        try:
+                            restored.unlink()
+                        except OSError:
+                            restore_error = write(restored, previous)
+                    if restore_error and rollback_error is None:
+                        rollback_error = (restore_error + ' (rollback: ' +
+                                          restored.name + ')')
+            self._memories = before
+            message = error
+            if rollback_error:
+                message += '; ' + rollback_error
+            return False, message, []
+        return True, None, []
 
     def set_persona(self, persona):
         persona = str(persona or '').strip().lower()
@@ -319,9 +491,13 @@ class AgentClient:
         return tools
 
     def reset(self):
+        """Start a new cloud conversation session without erasing memory.
+
+        ``/api/reset`` deliberately maps to this method: a conversation reset
+        must not silently delete saved facts. Use ``clear_memory()`` for an
+        explicit, user-requested erase.
+        """
         self._session = uuid.uuid4().hex
-        if self.memory_path is None:
-            self._memories.clear()
         self.last_trace = None
         self.last_notes = []
 
@@ -404,12 +580,16 @@ class AgentClient:
 
     def get_time(self, timezone_name=None):
         now = datetime.datetime.now().astimezone()
-        note = None
         if timezone_name and isinstance(timezone_name, str) and timezone_name.strip():
             try:
                 now = datetime.datetime.now(zoneinfo.ZoneInfo(timezone_name.strip()))
             except Exception:
-                note = f'Unknown timezone {timezone_name.strip()!r}; showing local time.'
+                return {
+                    'error': 'unknown_timezone',
+                    'location': timezone_name.strip()[:80],
+                    'message': "I don't know the time zone for %s." % (
+                        timezone_name.strip()[:80]),
+                }
         result = {
             'time': now.strftime('%I:%M %p').lstrip('0'),
             'time_24h': now.strftime('%H:%M:%S'),
@@ -418,27 +598,41 @@ class AgentClient:
             'timezone': str(now.tzinfo),
             'iso': now.isoformat(timespec='seconds'),
         }
-        if note:
-            result['note'] = note
         return result
 
     def get_weather(self, location, turn):
         if not isinstance(location, str) or not location.strip() or len(location) > 200:
             raise AgentError('Invalid weather location')
-        geo_params = urllib.parse.urlencode({'name': location.strip(), 'count': 1, 'language': 'en', 'format': 'json'})
-        geo_req = urllib.request.Request(
-            'https://geocoding-api.open-meteo.com/v1/search?' + geo_params,
-            headers={'Accept': 'application/json', 'User-Agent': 'Turnwave/0.1'})
-        geo = self._json(geo_req, turn, 'Weather lookup')
-        if geo is None:
-            return {}, []
-        places = geo.get('results') or []
+        raw = location.strip()
+        attempts = [raw]
+        city = re.split(r'[,;]', raw)[0].strip()
+        if city and city.casefold() != raw.casefold():
+            attempts.append(city)
+        # "London UK" / "Paris France": retry without the trailing country if
+        # the full string is ambiguous or unknown to the geocoder.
+        words = raw.split()
+        if len(words) > 1:
+            attempts.append(' '.join(words[:-1]))
+        places = []
+        used = raw
+        for attempt in attempts:
+            geo_params = urllib.parse.urlencode({'name': attempt, 'count': 1, 'language': 'en', 'format': 'json'})
+            geo_req = urllib.request.Request(
+                'https://geocoding-api.open-meteo.com/v1/search?' + geo_params,
+                headers={'Accept': 'application/json', 'User-Agent': 'Turnwave/0.1'})
+            geo = self._json(geo_req, turn, 'Weather lookup')
+            if geo is None:
+                return {}, []
+            places = geo.get('results') or []
+            if places:
+                used = attempt
+                break
         if not places:
-            return {'error': f'Could not find location: {location.strip()}'}, []
+            return {'error': f'Could not find location: {raw}'}, []
         place = places[0]
         lat = place.get('latitude')
         lon = place.get('longitude')
-        name = place.get('name', location.strip())
+        name = place.get('name', used)
         country = place.get('country', '')
         wx_params = urllib.parse.urlencode({
             'latitude': lat,
@@ -463,6 +657,7 @@ class AgentClient:
         report = {
             'location': name,
             'country': country,
+            'country_code': place.get('country_code', ''),
             'timezone': wx.get('timezone', ''),
             'observed_at': cur.get('time', ''),
             'condition': condition,
@@ -474,6 +669,8 @@ class AgentClient:
             'precipitation_mm': cur.get('precipitation'),
             'today_high_c': highs[0] if highs else None,
             'today_low_c': lows[0] if lows else None,
+            'tomorrow_high_c': highs[1] if len(highs) > 1 else None,
+            'tomorrow_low_c': lows[1] if len(lows) > 1 else None,
         }
         source = {
             'title': f'Open-Meteo: {name}, {country} ({temp_c}°C, {condition})',
@@ -482,14 +679,150 @@ class AgentClient:
         }
         return report, [source]
 
+    @staticmethod
+    def _ram_usage():
+        """Return (used_gb, total_gb, percent) using only stdlib APIs."""
+        if os.name == 'nt':
+            try:
+                import ctypes
+
+                class MemoryStatus(ctypes.Structure):
+                    _fields_ = [
+                        ('dwLength', ctypes.c_ulong),
+                        ('dwMemoryLoad', ctypes.c_ulong),
+                        ('ullTotalPhys', ctypes.c_ulonglong),
+                        ('ullAvailPhys', ctypes.c_ulonglong),
+                        ('ullTotalPageFile', ctypes.c_ulonglong),
+                        ('ullAvailPageFile', ctypes.c_ulonglong),
+                        ('ullTotalVirtual', ctypes.c_ulonglong),
+                        ('ullAvailVirtual', ctypes.c_ulonglong),
+                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong),
+                    ]
+
+                status = MemoryStatus()
+                status.dwLength = ctypes.sizeof(MemoryStatus)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                    total = status.ullTotalPhys / (1024 ** 3)
+                    used = (status.ullTotalPhys - status.ullAvailPhys) / (1024 ** 3)
+                    return round(used, 1), round(total, 1), int(status.dwMemoryLoad)
+            except (AttributeError, OSError, ValueError):
+                pass
+        try:
+            values = {}
+            with open('/proc/meminfo', 'r', encoding='ascii') as handle:
+                for line in handle:
+                    key, _, rest = line.partition(':')
+                    values[key] = int(rest.split()[0]) * 1024
+            total = values['MemTotal']
+            available = values.get('MemAvailable', values.get('MemFree', 0))
+            used = max(0, total - available)
+            return (round(used / (1024 ** 3), 1), round(total / (1024 ** 3), 1),
+                    int(round(used * 100 / total)) if total else None)
+        except (KeyError, OSError, ValueError, IndexError):
+            pass
+        try:
+            total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+            available = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_AVPHYS_PAGES')
+            used = max(0, total - available)
+            return (round(used / (1024 ** 3), 1), round(total / (1024 ** 3), 1),
+                    int(round(used * 100 / total)) if total else None)
+        except (AttributeError, OSError, ValueError):
+            return None, None, None
+
+    def _cpu_usage(self):
+        try:
+            import psutil
+            return round(float(psutil.cpu_percent(interval=None)), 1)
+        except (ImportError, OSError, ValueError):
+            pass
+        if os.name == 'nt':
+            try:
+                import ctypes
+
+                class FileTime(ctypes.Structure):
+                    _fields_ = [('dwLowDateTime', ctypes.c_ulong),
+                                ('dwHighDateTime', ctypes.c_ulong)]
+
+                def value(item):
+                    return (item.dwHighDateTime << 32) | item.dwLowDateTime
+
+                idle, kernel, user = FileTime(), FileTime(), FileTime()
+                if ctypes.windll.kernel32.GetSystemTimes(
+                        ctypes.byref(idle), ctypes.byref(kernel),
+                        ctypes.byref(user)):
+                    sample = (value(idle), value(kernel), value(user))
+                    previous = self._cpu_sample
+                    if previous is None:
+                        # GetSystemTimes is cumulative; take a short second
+                        # sample so the first status report still has a value.
+                        time.sleep(.03)
+                        idle2, kernel2, user2 = FileTime(), FileTime(), FileTime()
+                        if ctypes.windll.kernel32.GetSystemTimes(
+                                ctypes.byref(idle2), ctypes.byref(kernel2),
+                                ctypes.byref(user2)):
+                            previous = sample
+                            sample = (value(idle2), value(kernel2), value(user2))
+                    self._cpu_sample = sample
+                    if previous is not None:
+                        idle_delta = sample[0] - previous[0]
+                        total_delta = ((sample[1] - previous[1]) +
+                                       (sample[2] - previous[2]))
+                        if total_delta > 0:
+                            return round(max(0.0, min(100.0,
+                                100.0 * (1.0 - idle_delta / total_delta))), 1)
+            except (AttributeError, OSError, ValueError):
+                pass
+            return None
+        try:
+            load = os.getloadavg()[0]
+            return round(min(100.0, 100.0 * load / max(1, os.cpu_count() or 1)), 1)
+        except (AttributeError, OSError):
+            return None
+
+    @staticmethod
+    def _cpu_temperature():
+        """Best-effort CPU package temperature; None when the platform lacks it."""
+        try:
+            import psutil
+            sensors = psutil.sensors_temperatures()
+        except (ImportError, AttributeError, OSError, ValueError):
+            return None
+        for key in ('coretemp', 'k10temp', 'zenpower', 'cpu_thermal', 'acpitz'):
+            for sensor in sensors.get(key, []):
+                current = getattr(sensor, 'current', None)
+                if isinstance(current, (int, float)) and -20 < current < 150:
+                    return round(float(current), 1)
+        for values in sensors.values():
+            for sensor in values:
+                current = getattr(sensor, 'current', None)
+                if isinstance(current, (int, float)) and -20 < current < 150:
+                    return round(float(current), 1)
+        return None
+
     def system_status(self):
         info = {}
         try:
             usage = shutil.disk_usage('.')
             info['disk_free_gb'] = round(usage.free / (1024 ** 3), 1)
             info['disk_total_gb'] = round(usage.total / (1024 ** 3), 1)
+            info['disk_used_gb'] = round(usage.used / (1024 ** 3), 1)
+            info['disk_percent'] = (int(round(usage.used * 100 / usage.total))
+                                    if usage.total else None)
         except OSError:
             pass
+        ram_used, ram_total, ram_percent = self._ram_usage()
+        if ram_total is not None:
+            info['ram_used_gb'] = ram_used
+            info['ram_total_gb'] = ram_total
+            info['ram_free_gb'] = round(max(0.0, ram_total - ram_used), 1)
+            info['ram_percent'] = ram_percent
+        info['cpu_count'] = os.cpu_count()
+        cpu_percent = self._cpu_usage()
+        if cpu_percent is not None:
+            info['cpu_percent'] = cpu_percent
+        cpu_temp = self._cpu_temperature()
+        if cpu_temp is not None:
+            info['cpu_temp_c'] = cpu_temp
         smi = shutil.which('nvidia-smi')
         if smi:
             try:
@@ -509,6 +842,10 @@ class AgentClient:
                         'gpu_util_percent': _opt_int(parts[3]),
                         'gpu_temp_c': _opt_int(parts[4]),
                     })
+                    if info.get('vram_used_mb') is not None and info.get(
+                            'vram_total_mb') is not None:
+                        info['vram_free_mb'] = max(
+                            0, info['vram_total_mb'] - info['vram_used_mb'])
             except Exception:
                 pass
         info['memories_saved'] = len(self._memories)
@@ -528,26 +865,147 @@ class AgentClient:
     def remember(self, fact, category='general'):
         if not isinstance(fact, str) or not fact.strip():
             raise AgentError('Memory fact must not be empty')
+        fact = fact.strip()[:500]
+        if self.memory_path is not None:
+            self._memories = self._merge_memories()
+        key = self._memory_key(fact)
+        for existing in self._memories:
+            if self._memory_key(existing.get('fact')) == key:
+                return {'saved': True, 'duplicate': True,
+                        'count': len(self._memories), 'entry': existing}
         entry = {
-            'fact': fact.strip()[:500],
+            'fact': fact,
             'category': str(category or 'general').strip()[:64],
             'saved_at': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
         }
+        previous = list(self._memories)
         self._memories.append(entry)
         self._memories = self._memories[-50:]
-        self._save_memories()
-        return {'saved': True, 'count': len(self._memories), 'entry': entry}
+        ok, error, warnings = self._save_memories()
+        if not ok:
+            self._memories = previous
+            return {'saved': False, 'error': error, 'count': len(self._memories)}
+        result = {'saved': True, 'count': len(self._memories), 'entry': entry}
+        if warnings:
+            result['warning'] = '; '.join(warnings)
+        return result
+
+    def forget(self, query):
+        """Remove saved facts matching every meaningful query term."""
+        if self.memory_path is not None:
+            self._memories = self._merge_memories()
+        tokens = [token for token in
+                  re.findall(r'[^\W_]+', self._fold(query), flags=re.UNICODE)
+                  if len(token) >= 2 and token not in _MEMORY_QUERY_GENERIC]
+        if not tokens:
+            return {'saved': True, 'removed': 0,
+                    'total_saved': len(self._memories), 'query_terms': []}
+        phrase = self._memory_key(query)
+        phrase_matches = []
+        if phrase:
+            pattern = re.compile(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)')
+            for item in self._memories:
+                normalized = self._memory_key(
+                    str(item.get('fact') or '') + ' ' +
+                    str(item.get('category') or ''))
+                if pattern.search(normalized):
+                    phrase_matches.append(item)
+        removed = []
+        kept = []
+        for item in self._memories:
+            if phrase_matches:
+                # Prefer an exact phrase match: "forget my name" must not
+                # also remove "my cat is named Felix" through stemming.
+                matched = any(item is candidate for candidate in phrase_matches)
+            else:
+                fact = str(item.get('fact') or '')
+                category = str(item.get('category') or '')
+                available = self._word_tokens(fact) | self._word_tokens(category)
+                available = {variant for token in available
+                             for variant in self._stem_variants(token)}
+                matched = all(
+                    any(variant in available
+                        for variant in self._stem_variants(token))
+                    for token in tokens)
+            (removed if matched else kept).append(item)
+        if not removed:
+            return {'saved': True, 'removed': 0,
+                    'total_saved': len(self._memories), 'query_terms': tokens}
+        previous = list(self._memories)
+        self._memories = kept
+        ok, error, warnings = self._save_memories(merge=False)
+        if not ok:
+            self._memories = previous
+            return {'saved': False, 'removed': 0, 'error': error,
+                    'total_saved': len(previous)}
+        result = {'saved': True, 'removed': len(removed),
+                  'total_saved': len(self._memories),
+                  'facts': [str(item.get('fact') or '') for item in removed][:5],
+                  'query_terms': tokens}
+        if warnings:
+            result['warning'] = '; '.join(warnings)
+        return result
+
+    def clear_memory(self):
+        """Erase saved facts. This is explicit; reset() never calls it."""
+        if self.memory_path is not None:
+            self._memories = self._merge_memories()
+        previous = list(self._memories)
+        count = len(previous)
+        self._memories = []
+        ok, error, warnings = self._save_memories(merge=False)
+        if not ok:
+            self._memories = previous
+            return {'saved': False, 'cleared': 0, 'error': error,
+                    'total_saved': len(previous)}
+        result = {'saved': True, 'cleared': count, 'total_saved': 0}
+        if warnings:
+            result['warning'] = '; '.join(warnings)
+        return result
 
     def recall(self, query=''):
-        q = str(query or '').strip().lower()
-        if not q:
+        if self.memory_path is not None:
+            self._memories = self._merge_memories()
+        q = self._fold(query).strip()
+        tokens = [token for token in
+                  re.findall(r'[^\W_]+', q, flags=re.UNICODE)
+                  if len(token) >= 2 and token not in _MEMORY_QUERY_GENERIC]
+        if not tokens:
             matches = list(self._memories[-10:])
         else:
-            tokens = [t for t in re.split(r'\W+', q) if t]
-            matches = [m for m in self._memories
-                       if q in m.get('fact', '').lower() or q in m.get('category', '').lower()
-                       or any(t in m.get('fact', '').lower() for t in tokens)]
-        return {'matches': matches[-10:], 'total_saved': len(self._memories)}
+            phrase = self._memory_key(q)
+            phrase_matches = []
+            if phrase:
+                pattern = re.compile(r'(?<!\w)' + re.escape(phrase) +
+                                     r'(?!\w)')
+                for item in self._memories:
+                    normalized = self._memory_key(
+                        str(item.get('fact') or '') + ' ' +
+                        str(item.get('category') or ''))
+                    if pattern.search(normalized):
+                        phrase_matches.append(item)
+            matches = []
+            seen = set()
+            for item in (phrase_matches or self._memories):
+                fact = str(item.get('fact') or '')
+                category = str(item.get('category') or '')
+                if not phrase_matches:
+                    available = (self._word_tokens(fact) |
+                                 self._word_tokens(category))
+                    available = {variant for token in available
+                                 for variant in self._stem_variants(token)}
+                    if not all(any(variant in available
+                                   for variant in self._stem_variants(token))
+                               for token in tokens):
+                        continue
+                key = self._memory_key(fact)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                matches.append(item)
+            matches = matches[-10:]
+        return {'matches': matches, 'total_saved': len(self._memories),
+                'query_terms': tokens}
 
     def consult_expert(self, question, turn):
         if not isinstance(question, str) or not question.strip():
@@ -831,6 +1289,8 @@ class AgentClient:
             return self.remember(args['fact'], args.get('category', 'general')), []
         if name == 'recall':
             return self.recall(args.get('query', '')), []
+        if name == 'clear_memory':
+            return self.clear_memory(), []
         if name == 'consult_expert':
             q = args.get('question') or args.get('task')
             if not q:
@@ -870,11 +1330,16 @@ class AgentClient:
             hw = self.cached_system_status()
             gpu_part = (f"GPU {hw['gpu']} ({hw.get('vram_used_mb')}/{hw.get('vram_total_mb')} MB VRAM, "
                         f"{hw.get('gpu_temp_c')}°C, {hw.get('gpu_util_percent')}% util), " if hw.get('gpu') else '')
+            ram_part = (f"RAM {hw.get('ram_used_gb')}/{hw.get('ram_total_gb')} GB "
+                        f"({hw.get('ram_percent')}%), " if hw.get('ram_total_gb') is not None else '')
+            cpu_part = (f"CPU {hw.get('cpu_percent')}% ({hw.get('cpu_count')} logical cores), "
+                        if hw.get('cpu_percent') is not None else '')
             disk_part = f"Disk free {hw.get('disk_free_gb')} GB." if hw.get('disk_free_gb') is not None else ''
-            hw_context = f" Local hardware: {gpu_part}{disk_part}".rstrip()
+            hw_context = f" Local hardware: {gpu_part}{ram_part}{cpu_part}{disk_part}".rstrip()
             tool_hint = (" Answer local time or hardware status questions directly from your system prompt "
                          "without calling get_time or system_status unless a different timezone or fresh re-check is needed. "
-                         "Use get_weather for city weather, consult_expert for deep technical analysis, remember/recall for memory, and set_persona for voice style.") + hw_context
+                         "Use get_weather for city weather, consult_expert for deep technical analysis, remember/recall for memory, "
+                         "clear_memory only for an explicit clear/forget/erase/wipe request, and set_persona for voice style.") + hw_context
         else:
             tool_hint = ""
         if self.search_enabled:
@@ -1051,7 +1516,23 @@ class AgentClient:
                 except (KeyError, TypeError):
                     raise AgentError('The agent requested an invalid search') from None
                 tool_t0 = time.perf_counter()
-                result, new_sources = self._run_tool(name, raw_args, turn, on_search)
+                tool_error = None
+                try:
+                    result, new_sources = self._run_tool(
+                        name, raw_args, turn, on_search)
+                except AgentError as exc:
+                    if turn.cancel.is_set():
+                        return None
+                    # A failed tool must not abort the spoken turn. Hand the
+                    # failure back to the model so it can acknowledge it
+                    # instead of inventing a result or going silent.
+                    tool_error = str(exc)
+                    result = {
+                        'error': tool_error,
+                        'notice': ('This tool failed. Tell the user briefly '
+                                   'and do not invent its result.'),
+                    }
+                    new_sources = []
                 tool_s = round(time.perf_counter() - tool_t0, 3)
                 if turn.cancel.is_set():
                     return None
@@ -1064,7 +1545,8 @@ class AgentClient:
                 trace['tool_calls'].append({
                     'tool': name,
                     'duration_s': tool_s,
-                    'ok': True,
+                    'ok': tool_error is None,
+                    'error': tool_error,
                     'sources_added': len(new_sources),
                 })
                 sources.extend(r for r in new_sources if r.get('url') and r['url'] not in {s['url'] for s in sources})

@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from app import Assistant
 from audio_io import Player
 from session_archive import SessionArchive
-from test_realtime import FakeMic, FakeFront, FakeClient, wait_for
+from test_realtime import FakeMic, FakeFront, FakeClient, FakePlayer, wait_for
 
 
 @pytest.mark.parametrize('accepted_writes',[0,1])
@@ -75,3 +75,123 @@ def test_successful_write_accounting_preserves_reference_order(monkeypatch,cance
     assert player.stats['device_samples']==expected*2
     np.testing.assert_array_equal(np.concatenate(accepted),source[:expected])
     assert [e[0] for e in events]==['reference','write','accepted']*(1 if cancel_during_write else 3)
+
+
+def test_archive_records_cover_and_answer_streams_separately(monkeypatch,tmp_path):
+    monkeypatch.setenv('LOCALVOICE_COVER_PHRASE','One moment.')
+    monkeypatch.setenv('LOCALVOICE_COVER_AFTER_MS','10')
+
+    class CoverClient(FakeClient):
+        supports_cover_phrase=True
+        def tts(self,text,turn,max_tokens=128,on_audio=None):
+            audio=np.full(2400 if text.strip()=='One moment.' else 1440,.05,np.float32)
+            turn.audio_samples+=len(audio)
+            turn.ttft=.01
+            turn.finish_reason='stop'
+            if on_audio is not None:on_audio(audio)
+            turn.done.set()
+
+    class SlowAgent:
+        supports_input_modality=False
+        search_enabled=False
+        search_provider=None
+        label='test'
+        model='test'
+        last_trace={'tool_calls':[],'checks':{'tool_calls_succeeded':True}}
+        def respond(self,text,history,turn,on_search=None):
+            import time;time.sleep(.2)
+            return 'The workshop is quiet.',[]
+
+    app=Assistant(mic=FakeMic(),player=FakePlayer(),front=FakeFront(),
+                  client=CoverClient(),agent=SlowAgent(),start_muted=True,
+                  session_archive=SessionArchive(tmp_path/'turns'))
+    try:
+        job=app.submit_text('Give me a status report.')
+        wait_for(lambda:job.playback_closed.is_set() and app._active is None)
+        status=json.loads((tmp_path/'turns/turn-1/status.json').read_text())
+        assert status['cover_samples']==2400
+        assert status['cover_played_samples']==2400
+        assert status['answer_played_samples']>=1440
+        assert status['played_samples']==job.played_samples
+        assert status['checkpoint_safe'] is True
+        assert (tmp_path/'turns/turn-1/cover.f32').exists()
+        assert (tmp_path/'turns/turn-1/generated.f32').exists()
+    finally:
+        app.close()
+
+
+def test_archive_seal_failure_is_retried_and_cleared(tmp_path):
+    class FlakyArchive:
+        folder=tmp_path/'session'
+        sealed=False
+        def __init__(self):
+            self.retry_seals=0
+            self.fail=True
+        def retry(self,turn_id,method,*args,**kwargs):
+            return None
+        def retry_seal(self):
+            self.retry_seals+=1
+            if self.fail:raise OSError('transient seal failure')
+            self.sealed=True
+            return {'sealed':True}
+        def seal(self):
+            self.retry_seals+=1
+            if self.fail:raise OSError('transient seal failure')
+            self.sealed=True
+            return {'sealed':True}
+
+    archive=FlakyArchive()
+    app=Assistant(mic=FakeMic(),player=FakePlayer(),front=FakeFront(),
+                  client=FakeClient(),start_muted=True,session_archive=archive)
+    try:
+        app._archive_seal_failed=True
+        app.archive_error='Recording could not be sealed: old'
+        failed=app.retry_archive()
+        assert failed['ok'] is False and failed['seal_retried'] is True
+        assert app._archive_seal_failed is True
+        archive.fail=False
+        recovered=app.retry_archive()
+        assert recovered['ok'] is True and recovered['seal_retried'] is True
+        assert app._archive_seal_failed is False
+        assert archive.sealed is True
+        assert app.archive_error is None
+    finally:
+        app.close()
+
+
+def test_seal_archive_marks_failure_and_explicit_retry_seals(tmp_path):
+    class FlakyArchive:
+        folder=tmp_path/'session'
+        sealed=False
+        def __init__(self):
+            self.calls=0
+            self.fail=True
+        def seal(self):
+            self.calls+=1
+            if self.fail:raise OSError('transient seal failure')
+            self.sealed=True
+            return {'sealed':True}
+        def retry_seal(self):
+            self.calls+=1
+            if self.fail:raise OSError('transient seal failure')
+            self.sealed=True
+            return {'sealed':True}
+
+    archive=FlakyArchive()
+    app=Assistant(mic=FakeMic(),player=FakePlayer(),front=FakeFront(),
+                  client=FakeClient(),start_muted=True,session_archive=archive)
+    try:
+        app.status='listening'
+        app.mic_on=False
+        with pytest.raises(OSError):
+            app.seal_archive(str(tmp_path/'session'))
+        assert app._archive_seal_failed is True
+        assert 'could not be sealed' in app.archive_error
+        archive.fail=False
+        result=app.retry_archive()
+        assert result['ok'] is True and result['seal_retried'] is True
+        assert app._archive_seal_failed is False
+        assert app.archive_error is None
+        assert archive.sealed is True
+    finally:
+        app.close()

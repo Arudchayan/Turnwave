@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from src.session_archive import SessionArchive
+import src.session_archive as session_archive
+from src.session_archive import SessionArchive, sanitize_url
 
 
 def result(**kwargs):
@@ -172,3 +173,218 @@ def test_native_pcm16_roundtrip_and_exact_float_stream(tmp_path):
     fmt = load(turn.folder / 'generation.json')['generated_audio_format']
     assert fmt == {'authoritative': 'generated.f32', 'dtype': '<f4', 'channels': 1,
                    'sample_rate': 24000, 'samples': 8, 'preview': 'generated.wav'}
+
+
+def test_cover_request_audio_and_playback_accounting_reconciles(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('cover', b'input', False)
+    cover_request = {'model': '', 'text': 'One moment.',
+                     'stream': True, 'modalities': ['audio']}
+    answer_request = {'model': '', 'messages': [{'role': 'user', 'content': 'Hi'}],
+                      'stream': True}
+    session.record_cover_request('cover', cover_request)
+    session.record_request('cover', answer_request)
+    session.write_cover_audio('cover', np.ones(2400, np.float32) * .1)
+    turn.write_audio(np.ones(4800, np.float32) * .2)
+    turn.finish_generation(result(audio_samples=4800))
+    turn.finish_playback(6000, False)
+    status = load(turn.folder / 'status.json')
+    assert turn.cover_requests() == [cover_request]
+    assert turn.requests() == [answer_request]
+    assert status['generated_samples'] == 4800
+    assert status['cover_samples'] == 2400
+    assert status['total_generated_samples'] == 7200
+    assert status['played_samples'] == 6000
+    assert status['cover_played_samples'] == 2400
+    assert status['answer_played_samples'] == 3600
+    assert status['accounting']['reconciled']
+    assert status['accounting']['overplayed_samples'] == 0
+    with wave.open(str(turn.folder / 'cover.wav'), 'rb') as reader:
+        assert reader.getnframes() == 2400 and reader.getframerate() == 24000
+    assert (turn.folder / 'cover.f32').stat().st_size == 2400 * 4
+    roster = load(turn.folder / 'manifest.json')['files']
+    assert {'cover.wav', 'cover.f32', 'cover-request.json'} <= set(roster)
+    # The explicit share is accepted too and is idempotent on retry.
+    assert turn.finish_playback(6000, False, cover_played_samples=2400) is None
+    assert load(turn.folder / 'playback.json')['answer_played_samples'] == 3600
+
+
+def test_cover_audio_bypassing_the_archive_is_reported_not_hidden(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('unarchived-cover', b'', False)
+    turn.write_audio(np.ones(1000, np.float32) * .1)
+    turn.finish_generation(result(audio_samples=1000))
+    turn.finish_playback(1500, False)
+    status = load(turn.folder / 'status.json')
+    assert status['played_samples'] == 1500
+    assert status['generated_samples'] == 1000
+    assert status['accounting']['overplayed_samples'] == 500
+    assert status['accounting']['reconciled'] is False
+
+
+def test_seal_retries_after_a_transient_marker_failure(tmp_path, monkeypatch):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('one', b'', False)
+    turn.finish_generation(result(audio_samples=0))
+    turn.finish_playback(0, False)
+    original = session_archive._atomic_json
+    calls = []
+
+    def flaky(path, value):
+        if path.name == 'sealed.json' and not calls:
+            calls.append(path)
+            # Simulate an older writer dying after creating a partial file.
+            (path.parent / 'sealed.json.tmp').write_text('{"partial":',
+                                                         encoding='utf-8')
+            raise OSError('transient disk failure')
+        return original(path, value)
+
+    monkeypatch.setattr(session_archive, '_atomic_json', flaky)
+    with pytest.raises(OSError, match='transient'):
+        session.seal()
+    # A failed seal persists a fence even though no final marker was written.
+    assert session.sealed
+    assert not (session.folder / 'sealed.json').exists()
+    assert (session.folder / 'sealed.json.failed').exists()
+    assert session.seal()['sealed'] is True
+    assert session.sealed
+    assert not (session.folder / 'sealed.json.failed').exists()
+
+
+def test_retry_seal_recovers_an_unparseable_leftover_marker(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('one', b'', False)
+    turn.finish_generation(result(audio_samples=0))
+    turn.finish_playback(0, False)
+    (session.folder / 'sealed.json').write_text('{', encoding='utf-8')
+    assert session.retry_seal(attempts=1, retry_delay=0)['sealed'] is True
+    assert list(session.folder.glob('sealed.json.invalid.*'))
+    assert session.sealed
+
+
+def test_concurrent_seal_calls_are_serialized(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('one', b'', False)
+    turn.finish_generation(result(audio_samples=0))
+    turn.finish_playback(0, False)
+    barrier = threading.Barrier(2)
+    results, errors = [], []
+
+    def seal():
+        barrier.wait()
+        try:
+            results.append(session.seal())
+        except Exception as exc:  # pragma: no cover - assertion below reports it
+            errors.append(exc)
+
+    threads = [threading.Thread(target=seal) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+    assert not errors
+    assert len(results) == 2 and all(result['sealed'] for result in results)
+
+
+def test_generation_and_playback_retry_after_transient_commit_failures(
+        tmp_path, monkeypatch):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('retry', b'', False)
+    turn.write_audio(np.ones(2400, np.float32) * .1)
+    original = session_archive._atomic_json
+    failures = {'generation.json': 1, 'playback.json': 1}
+
+    def flaky(path, value):
+        if failures.get(path.name, 0):
+            failures[path.name] -= 1
+            (path.parent / (path.name + '.tmp')).write_text('{"partial":',
+                                                            encoding='utf-8')
+            raise OSError('transient disk failure')
+        return original(path, value)
+
+    monkeypatch.setattr(session_archive, '_atomic_json', flaky)
+    result_value = result(audio_samples=2400)
+    with pytest.raises(OSError, match='transient'):
+        turn.finish_generation(result_value)
+    assert not (turn.folder / 'generation.json').exists()
+    assert turn.finish_generation(result_value) is None
+    with pytest.raises(OSError, match='transient'):
+        turn.finish_playback(2400, False)
+    assert not (turn.folder / 'playback.json').exists()
+    assert turn.finish_playback(2400, False) is None
+    assert turn.status()['checkpoint_safe']
+
+
+def test_concurrent_archive_finalization_retries_do_not_double_write(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    turn = session.begin_turn('concurrent', b'', False)
+    turn.write_audio(np.ones(2400, np.float32) * .1)
+    errors, results = [], []
+
+    def run(method, *args):
+        barrier.wait()
+        try:
+            results.append(session.retry('concurrent', method, *args))
+        except Exception as exc:  # pragma: no cover - assertion below reports it
+            errors.append(exc)
+
+    barrier = threading.Barrier(2)
+    threads = [threading.Thread(target=run,
+                                args=('finish_generation', result(audio_samples=2400)))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+    assert not errors and results == [None, None]
+    assert len(turn.requests()) == 0
+    assert load(turn.folder / 'generation.json')['generated_samples'] == 2400
+
+    barrier = threading.Barrier(2)
+    threads = [threading.Thread(target=run, args=('finish_playback', 2400, False))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+    assert not errors and results == [None, None, None, None]
+    status = load(turn.folder / 'status.json')
+    assert status['checkpoint_safe'] and status['played_samples'] == 2400
+
+
+def test_provenance_helpers_strip_userinfo_and_query_secrets(tmp_path):
+    session = SessionArchive(tmp_path / 'recorded')
+    saved = session.write_provenance({
+        'backend': 'http://alice:s3cret@127.0.0.1:8080/v1?api_key=topsecret&safe=1',
+        'agent': {'url': 'wss://bob:hunter2@example.test/ws?token=abc'},
+        'note': 'see https://user:pass@example.test/path',
+        'headers': {'Authorization': 'Bearer super-secret'},
+    })
+    disk = load(session.folder / 'provenance.json')
+    assert disk == saved
+    raw = json.dumps(disk)
+    for secret in ('alice', 's3cret', 'topsecret', 'bob', 'hunter2',
+                   'user:pass@', 'super-secret', 'token=abc'):
+        assert secret not in raw
+    assert disk['backend'].startswith('http://127.0.0.1:8080/v1?')
+    assert disk['agent']['url'] == 'wss://example.test/ws?token=[redacted]'
+    assert disk['note'] == 'see https://example.test/path'
+    assert disk['headers']['Authorization'] == '[redacted]'
+    assert sanitize_url('alice:pw@host:8080/path') == 'host:8080/path'
+
+
+def test_legacy_app_provenance_is_scrubbed_before_recording(tmp_path):
+    folder = tmp_path / 'recorded'
+    session = SessionArchive(folder)
+    # Simulate app.main()'s legacy writer: it opens provenance.json directly
+    # and records LOCALVOICE_SERVER verbatim.
+    (folder / 'provenance.json').write_text(json.dumps({
+        'backend': 'http://alice:s3cret@127.0.0.1:8080/v1',
+        'scope': 'legacy writer',
+    }), encoding='utf-8')
+    session.begin_turn('one', b'', False)
+    saved = load(folder / 'provenance.json')
+    assert saved['backend'] == 'http://127.0.0.1:8080/v1'
+    assert saved['scope'] == 'legacy writer'
+    raw = (folder / 'provenance.json').read_text(encoding='utf-8')
+    assert 'alice' not in raw and 's3cret' not in raw

@@ -24,6 +24,8 @@ def fake_io_only(monkeypatch):
     monkeypatch.setattr('audio_io.sd.InputStream', forbidden)
     monkeypatch.setattr('audio_io.sd.OutputStream', forbidden)
     monkeypatch.setattr(app, 'audio_thread', nullcontext)
+    # This module verifies queue/reset boundaries, not the speaker guard.
+    monkeypatch.setenv('LOCALVOICE_DUPLEX', 'full')
 
 
 class RecordingClient(FakeClient):
@@ -56,7 +58,8 @@ def capture_fixture(floor_mode=None):
             return result
 
     assistant = Assistant(mic=FakeMic(), player=FakePlayer(), front=BlockedFront(),
-                          client=RecordingClient(), floor_mode=floor_mode)
+                          client=RecordingClient(), floor_mode=floor_mode,
+                          pre_roll_ms=250)
     assistant.status = 'listening'
     assistant._spawn(assistant._loop)
     assistant.mic.q.put(np.zeros(3200, np.float32))
@@ -80,6 +83,8 @@ def test_reset_discards_queued_pre_reset_speech_without_repopulating_transcript(
     try:
         assistant._say('Neutral previous conversation.')
         before_epoch = assistant._epoch
+        assistant._context_turns = 7
+        assistant.context_note = 'stale context note'
         assistant.reset()
         release_to_barrier(assistant, release, barrier)
         assert assistant.client.requests == []
@@ -88,6 +93,8 @@ def test_reset_discards_queued_pre_reset_speech_without_repopulating_transcript(
         assert not state['active_turn'] and state['pending_turns'] == 0
         assert state['status'] == 'listening' and state['mic_on']
         assert assistant._epoch == before_epoch + 1 and assistant.first
+        assert assistant._context_turns == 0 and assistant.context_note is None
+        assert state['context_turns'] == 0 and state['context_note'] is None
     finally:
         release.set()
         assistant.close()
@@ -155,3 +162,28 @@ def test_reset_preserves_microphone_setting_and_cancels_active_epoch(mic_on):
         assert assistant.status == 'listening' and assistant.error is None
     finally:
         assistant.close()
+
+
+def test_close_rejects_new_turns_and_aborts_pending_jobs():
+    entered = threading.Event()
+
+    class WaitingClient(RecordingClient):
+        def chat_turn(self, wav, turn, first, on_audio=None):
+            entered.set()
+            assert turn.cancel.wait(2)
+            turn.done.set()
+
+    assistant = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(),
+                          client=WaitingClient())
+    job = assistant.submit_audio(np.full(3200, .1, np.float32))
+    assert entered.wait(1)
+    assistant.close()
+    assert assistant._closing is True
+    assert job.turn.cancel.is_set()
+    wait_for(lambda: not assistant._pending_jobs)
+    with pytest.raises(RuntimeError, match='shutting down'):
+        assistant.submit_text('hello')
+    with pytest.raises(RuntimeError, match='shutting down'):
+        assistant.submit_audio(np.full(3200, .1, np.float32))
+    # Closing is idempotent.
+    assistant.close()

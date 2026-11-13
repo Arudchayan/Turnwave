@@ -271,6 +271,7 @@ def wait_for(predicate):
 def test_voice_agent_transcribes_speaks_remembers_and_resets():
     agent = FakeAgent()
     app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=LocalVoice(), agent=agent)
+    app.duplex_mode = 'full'
     try:
         job = app.submit_audio(np.ones(3200, np.float32) * .1)
         wait_for(lambda: job.playback_closed.is_set())
@@ -299,6 +300,7 @@ def test_sources_remain_attached_to_their_reply_across_followups_and_reset():
             return 'A short answer.', sources
     app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(),
                     client=LocalVoice(), agent=FirstSourceAgent())
+    app.duplex_mode = 'full'
     try:
         first = app.submit_audio(np.ones(3200, np.float32) * .1)
         wait_for(lambda: first.playback_closed.is_set() and app._active is None)
@@ -1076,6 +1078,7 @@ def test_followup_receives_interrupted_reply_as_possibly_unheard():
     agent = FakeAgent()
     app = Assistant(mic=FakeMic(), player=InterruptiblePlayer(), front=FakeFront(),
                     client=LocalVoice(), agent=agent)
+    app.duplex_mode = 'full'
     try:
         first = app.submit_audio(np.ones(3200, np.float32) * .1)
         assert first_written.wait(2)
@@ -1123,6 +1126,7 @@ def test_sources_stay_with_their_reply_across_followup_and_reset():
                        {'title': 'credentials', 'url': 'https://user:pass@example.org/'}] if self.calls == 1 else []
             return 'A short answer.', sources
     app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=LocalVoice(), agent=FirstSourceAgent())
+    app.duplex_mode = 'full'
     try:
         first = app.submit_audio(np.ones(3200, np.float32) * .1)
         wait_for(lambda: first.playback_closed.is_set() and app._active is None)
@@ -1212,42 +1216,53 @@ def test_late_write_after_reset_does_not_restore_old_context():
 
 
 @pytest.mark.parametrize('transcript', ['', '   ', None])
-def test_empty_transcription_does_not_call_cloud_or_speak(transcript):
+def test_empty_transcription_does_not_call_cloud_but_speaks_clarification(transcript):
     class EmptyVoice(LocalVoice):
+        def __init__(self):
+            self.spoken = []
         def asr_text(self, wav, turn):
             return transcript
-        def tts(self, *args, **kwargs):
-            pytest.fail('No speech should be synthesized for an empty transcription')
+        def tts(self, text, turn, max_tokens=128, on_audio=None):
+            self.spoken.append(text)
+            turn.audio_samples += 480
+            on_audio(np.ones(480, np.float32) * .1)
+            turn.done.set()
     class NeverAgent(FakeAgent):
         def respond(self, *args, **kwargs):
             pytest.fail('An empty transcription must not be sent to the provider')
-    app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=EmptyVoice(), agent=NeverAgent())
+    voice = EmptyVoice()
+    app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=voice, agent=NeverAgent())
     try:
         job = app.submit_audio(np.ones(3200, np.float32) * .1)
         wait_for(lambda: job.playback_closed.is_set() and app._active is None)
-        state = app.state()
-        assert state['error'] == 'No speech was transcribed. Please try again.'
-        assert job.played_samples == 0 and app._agent_history == []
-        assert state['agent_sources'] == []
+        assert any('did not quite catch' in text for text in voice.spoken)
+        assert job.played_samples > 0 and app._agent_history == []
+        assert app.state()['agent_sources'] == []
     finally:
         app.close()
 
 
-def test_failed_transcription_does_not_call_cloud_or_speak():
+def test_failed_transcription_does_not_call_cloud_but_speaks_clarification():
     class FailingVoice(LocalVoice):
+        def __init__(self):
+            self.spoken = []
         def asr_text(self, wav, turn):
             raise RuntimeError('Local transcription unavailable')
-        def tts(self, *args, **kwargs):
-            pytest.fail('No reply should be synthesized after transcription failure')
+        def tts(self, text, turn, max_tokens=128, on_audio=None):
+            self.spoken.append(text)
+            turn.audio_samples += 480
+            on_audio(np.ones(480, np.float32) * .1)
+            turn.done.set()
     class NeverAgent(FakeAgent):
         def respond(self, *args, **kwargs):
             pytest.fail('The cloud provider must not receive a failed transcription')
-    app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=FailingVoice(), agent=NeverAgent())
+    voice = FailingVoice()
+    app = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=voice, agent=NeverAgent())
     try:
         job = app.submit_audio(np.ones(3200, np.float32) * .1)
         wait_for(lambda: job.playback_closed.is_set() and app._active is None)
-        assert app.state()['error'] == 'Local transcription unavailable'
-        assert job.played_samples == 0 and app._agent_history == []
+        assert any('did not quite catch' in text for text in voice.spoken)
+        assert job.played_samples > 0 and app._agent_history == []
     finally:
         app.close()
 
@@ -1361,3 +1376,208 @@ def test_content_filter_empty_reply_is_not_retried(monkeypatch):
     with pytest.raises(AgentError, match='empty reply'):
         AgentClient('key').respond('Hello', [], Turn())
     assert len(requests) == 1
+
+
+def test_reset_preserves_memory_but_clear_memory_erases_it(tmp_path):
+    path = tmp_path / 'agent_memory.json'
+    client = AgentClient('key', local_tools=True, memory_path=path)
+    client.remember('The reactor is stable.', 'status')
+    client.reset()
+    assert client.recall('reactor')['matches'][0]['fact'] == 'The reactor is stable.'
+    result = client.clear_memory()
+    assert result == {'saved': True, 'cleared': 1, 'total_saved': 0}
+    assert client.recall('reactor')['matches'] == []
+    assert AgentClient('key', local_tools=True,
+                       memory_path=path).recall('reactor')['total_saved'] == 0
+
+
+def test_recall_uses_word_boundaries_and_requires_all_meaningful_terms(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    client.remember('User likes anime.', 'preference')
+    client.remember('User likes coffee.', 'preference')
+    client.remember('The reactor is stable.', 'status')
+    assert [m['fact'] for m in client.recall('likes anime')['matches']] == [
+        'User likes anime.']
+    assert client.recall('anime coffee')['matches'] == []
+    assert client.recall('anim')['matches'] == []
+    result = client.recall('what about the anime')
+    assert [m['fact'] for m in result['matches']] == ['User likes anime.']
+    assert result['query_terms'] == ['anime']
+
+
+def test_remember_dedupes_identical_facts(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    first = client.remember('User likes tea.')
+    second = client.remember('user likes TEA')
+    assert first['saved'] and not first.get('duplicate')
+    assert second['saved'] and second['duplicate']
+    assert client.recall('tea')['total_saved'] == 1
+
+
+def test_memory_write_failure_is_reported_and_not_saved(tmp_path):
+    blocker = tmp_path / 'blocker'
+    blocker.write_text('not a directory', encoding='utf-8')
+    client = AgentClient('key', local_tools=True,
+                         memory_path=blocker / 'agent_memory.json')
+    result = client.remember('This must not be reported as saved.')
+    assert result['saved'] is False
+    assert 'could not be written' in result['error']
+    assert client.recall('saved')['total_saved'] == 0
+    cleared = client.clear_memory()
+    assert cleared['saved'] is False and cleared['total_saved'] == 0
+
+
+def test_jarvis_and_cloud_memory_files_are_merged(tmp_path):
+    import json
+    jarvis_path = tmp_path / 'jarvis_memory.json'
+    agent_path = tmp_path / 'agent_memory.json'
+    jarvis_path.write_text(json.dumps([
+        {'fact': 'The workshop is quiet.', 'category': 'status'}]), encoding='utf-8')
+    cloud = AgentClient('key', local_tools=True, memory_path=agent_path)
+    assert cloud.recall('workshop')['matches'][0]['fact'] == 'The workshop is quiet.'
+    cloud.remember('The reactor is stable.', 'status')
+    merged = json.loads(jarvis_path.read_text(encoding='utf-8'))
+    assert {item['fact'] for item in merged} == {
+        'The workshop is quiet.', 'The reactor is stable.'}
+    assert AgentClient('key', local_tools=True,
+                       memory_path=jarvis_path).recall('reactor')['matches'][0]['fact'] == (
+                           'The reactor is stable.')
+
+    # A second writer must not overwrite facts added by the other mode.
+    cloud.remember('The armoury is locked.', 'status')
+    merged = json.loads(jarvis_path.read_text(encoding='utf-8'))
+    assert {item['fact'] for item in merged} == {
+        'The workshop is quiet.', 'The reactor is stable.',
+        'The armoury is locked.'}
+
+
+def test_system_status_reports_ram_cpu_and_disk_metrics(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    status = client.system_status()
+    assert status['disk_free_gb'] > 0 and status['disk_total_gb'] > 0
+    assert status['ram_total_gb'] > 0 and status['ram_percent'] is not None
+    assert status['cpu_count'] and status['cpu_count'] > 0
+    assert 0 <= status['cpu_percent'] <= 100
+
+
+def test_unknown_timezone_is_refused_instead_of_returning_local_time():
+    result = AgentClient('key').get_time('Atlantis/Nowhere')
+    assert result['error'] == 'unknown_timezone'
+    assert result['location'] == 'Atlantis/Nowhere'
+    assert 'time' not in result
+
+# --- Loop 3: transactional memory, recall, status, weather fallback ---
+
+def test_memory_writes_are_all_or_nothing_across_companions(tmp_path):
+    primary = tmp_path / 'agent_memory.json'
+    mirror = tmp_path / 'jarvis_memory.json'
+    mirror.mkdir()  # force the companion write to fail
+    client = AgentClient('key', local_tools=True, memory_path=primary)
+    result = client.remember('The reactor is stable.')
+    assert result['saved'] is False
+    assert 'error' in result
+    assert not primary.exists() or 'reactor' not in primary.read_text(encoding='utf-8')
+    assert client.recall('reactor')['matches'] == []
+    mirror.rmdir()
+    assert client.remember('The reactor is stable.')['saved'] is True
+    assert client.recall('reactor')['matches'][0]['fact'] == 'The reactor is stable.'
+    cleared = client.clear_memory()
+    assert cleared['saved'] is True and cleared['total_saved'] == 0
+
+
+def test_stale_companion_cannot_resurrect_cleared_or_forgotten_facts(tmp_path):
+    primary = tmp_path / 'agent_memory.json'
+    mirror = tmp_path / 'jarvis_memory.json'
+    client = AgentClient('key', local_tools=True, memory_path=primary)
+    assert client.remember('My name is Tony.')['saved'] is True
+    assert client.remember('I like tea.')['saved'] is True
+    assert len(json.loads(mirror.read_text(encoding='utf-8'))) == 2
+
+    # Make the companion unwritable so a destructive write is partial.
+    mirror.unlink()
+    mirror.mkdir()
+    cleared = client.clear_memory()
+    assert cleared['saved'] is False
+    # Both durable files must keep the previous state, never a split.
+    assert [item['fact'] for item in json.loads(
+        primary.read_text(encoding='utf-8'))] == ['My name is Tony.', 'I like tea.']
+    reloaded = AgentClient('key', local_tools=True, memory_path=primary)
+    assert len(reloaded.recall()['matches']) == 2
+
+    mirror.rmdir()
+    assert client.clear_memory()['saved'] is True
+    reloaded = AgentClient('key', local_tools=True, memory_path=primary)
+    assert reloaded.recall()['matches'] == []
+
+
+def test_recall_handles_unicode_accents_and_morphology(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    client.remember('User likes café meetings.', 'preference')
+    client.remember('The planning session is on Friday.', 'status')
+    assert [m['fact'] for m in client.recall('cafe meeting')['matches']] == [
+        'User likes café meetings.']
+    assert client.recall('CAFÉ MEETINGS')['matches']
+    assert [m['fact'] for m in client.recall('plans')['matches']] == [
+        'The planning session is on Friday.']
+    assert client.recall('what about the café')['query_terms'] == ['cafe']
+
+
+def test_forget_removes_only_matching_facts(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    client.remember('User likes café meetings.', 'preference')
+    client.remember('The reactor is stable.', 'status')
+    result = client.forget('cafe meeting')
+    assert result['saved'] is True and result['removed'] == 1
+    assert result['total_saved'] == 1
+    assert client.recall('cafe')['matches'] == []
+    assert client.recall('reactor')['matches'][0]['fact'] == 'The reactor is stable.'
+
+
+def test_system_status_exposes_free_memory_and_disk_facets(tmp_path):
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    status = client.system_status()
+    assert status['ram_free_gb'] >= 0
+    assert status['disk_used_gb'] >= 0
+    assert 0 <= status['disk_percent'] <= 100
+    vram_used = status.get('vram_used_mb')
+    vram_total = status.get('vram_total_mb')
+    if vram_used is not None and vram_total is not None:
+        assert status['vram_free_mb'] == vram_total - vram_used
+
+
+def test_weather_geocoding_falls_back_from_country_qualifier(tmp_path):
+    import urllib.parse
+    client = AgentClient('key', local_tools=True,
+                         memory_path=tmp_path / 'agent_memory.json')
+    names = []
+
+    def fake_json(request, turn, service):
+        if service == 'Weather lookup':
+            query = urllib.parse.parse_qs(
+                urllib.parse.urlsplit(request.full_url).query)
+            name = query['name'][0]
+            names.append(name)
+            if name == 'Paris, France':
+                return {'results': []}
+            return {'results': [{'name': 'Paris', 'country': 'France',
+                                 'country_code': 'FR', 'latitude': 48.85,
+                                 'longitude': 2.35}]}
+        return {'timezone': 'Europe/Paris', 'current': {
+                    'temperature_2m': 12, 'apparent_temperature': 11,
+                    'relative_humidity_2m': 70, 'weather_code': 3,
+                    'wind_speed_10m': 9, 'precipitation': 0,
+                    'time': '2026-11-09T12:00'},
+                'daily': {'temperature_2m_max': [15], 'temperature_2m_min': [7]}}
+
+    client._json = fake_json
+    report, sources = client.get_weather('Paris, France', Turn())
+    assert names == ['Paris, France', 'Paris']
+    assert report['location'] == 'Paris' and report['country'] == 'France'
+    assert report['country_code'] == 'FR'
+    assert sources and sources[0]['url'].startswith('https://open-meteo.com')

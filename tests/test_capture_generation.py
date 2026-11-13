@@ -15,7 +15,7 @@ from audio_io import Mic
 from app import Assistant
 from client import wav16k_bytes
 from test_capture_reset_queue import RecordingClient
-from test_realtime import FakeFront, FakePlayer, wait_for
+from test_realtime import FakeClient, FakeFront, FakeMic, FakePlayer, wait_for
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +31,8 @@ def simulated_io(monkeypatch):
         max_input_channels=1, default_samplerate=16000))
     monkeypatch.setattr(audio_io.sd, 'query_hostapis', lambda *a: dict(name='Simulated host'))
     monkeypatch.setattr(app, 'audio_thread', nullcontext)
+    # These tests cover queue generations and device events, not duplex gating.
+    monkeypatch.setenv('LOCALVOICE_DUPLEX', 'full')
 
 
 def microphone():
@@ -77,7 +79,8 @@ def test_audio_dequeued_before_boundary_is_rejected_but_fresh_speech_works(name)
     # The neutral marker is delivered while the fake reply may still be
     # active. This checks reset boundaries with continuous capture enabled.
     assistant = Assistant(mic=mic, player=FakePlayer(), front=observed_front(barrier),
-                          client=RecordingClient(), floor_mode='deferred')
+                          client=RecordingClient(), floor_mode='deferred',
+                          pre_roll_ms=250)
     assistant.status = 'listening'
     assistant._spawn(assistant._loop)
     try:
@@ -126,7 +129,8 @@ def test_first_fresh_block_after_reset_while_waiting_is_not_discarded(name):
     # The neutral marker is delivered while the fake reply may still be
     # active. This checks reset boundaries with continuous capture enabled.
     assistant = Assistant(mic=mic, player=FakePlayer(), front=observed_front(barrier),
-                          client=RecordingClient(), floor_mode='deferred')
+                          client=RecordingClient(), floor_mode='deferred',
+                          pre_roll_ms=250)
     assistant.status = 'listening'
     assistant._spawn(assistant._loop)
     try:
@@ -193,3 +197,84 @@ def test_callback_overflow_preserves_bounded_oldest_drop_and_array_api():
     data = np.arange(320, dtype=np.float32) / 1000
     mic.q.put(data)
     np.testing.assert_array_equal(mic.q.get_nowait(), data)
+
+
+def test_mic_index_env_forces_the_capture_device(monkeypatch):
+    created = []
+
+    class DeviceMic(FakeMic):
+        def __init__(self, device=None):
+            super().__init__()
+            self.device = device
+            created.append(device)
+
+    monkeypatch.setattr(app, 'Mic', DeviceMic)
+    monkeypatch.setattr(app, 'Player', FakePlayer)
+    monkeypatch.setattr(app, 'list_input_devices', lambda: [])
+    monkeypatch.setenv('LOCALVOICE_MIC_INDEX', '9')
+    assistant = Assistant(front=FakeFront(), client=FakeClient())
+    try:
+        assert created == [9]
+        assert assistant.mic.device == 9
+    finally:
+        assistant.close()
+    monkeypatch.setenv('LOCALVOICE_MIC_INDEX', 'not-an-index')
+    with pytest.raises(ValueError, match='LOCALVOICE_MIC_INDEX'):
+        Assistant(front=FakeFront(), client=FakeClient())
+
+
+def test_mic_watchdog_warns_and_reopens_a_stalled_capture(monkeypatch):
+    class CountingMic(FakeMic):
+        def __init__(self):
+            super().__init__()
+            self.starts = 0
+            self.stops = 0
+            self.capture_errors = 3
+
+        def start(self):
+            self.starts += 1
+
+        def stop(self):
+            self.stops += 1
+
+    import time
+    mic = CountingMic()
+    assistant = Assistant(mic=mic, player=FakePlayer(), front=FakeFront(),
+                          client=FakeClient())
+    try:
+        assistant.status = 'listening'
+        assistant.mic_on = True
+        assistant.mic_stall_s = .1
+        assistant._last_capture_at = time.monotonic() - 1
+        assert assistant._capture_watchdog() is True
+        assert mic.stops == 1 and mic.starts == 1
+        assert 'no audio' in assistant.warning
+        assert 'no audio' in assistant.state()['warning']
+        assistant.mic_stall_s = 10
+        state = assistant.state()
+        assert state['capture_errors'] == 3
+        assert state['mic_last_callback_age_s'] is not None
+        assert state['mic_stalled'] is False
+        assert assistant._capture_watchdog() is False
+    finally:
+        assistant.close()
+
+
+def test_mic_change_resets_the_frontend_hook():
+    class HookFront(FakeFront):
+        def __init__(self):
+            super().__init__()
+            self.hooks = 0
+
+        def reset_aec(self, enabled=None):
+            self.hooks += 1
+
+    front = HookFront()
+    assistant = Assistant(mic=FakeMic(), player=FakePlayer(), front=front,
+                          client=FakeClient())
+    try:
+        assistant._reset_audio_front('test device change')
+        assert front.hooks == 1
+        assert assistant._capture_reset.is_set()
+    finally:
+        assistant.close()

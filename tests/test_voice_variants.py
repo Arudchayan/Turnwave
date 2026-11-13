@@ -65,6 +65,7 @@ def make_app(monkeypatch):
     assistant = Assistant(mic=FakeMic(), player=FakePlayer(), front=FakeFront(), client=voice,
                           agent=agent, variant_config=config)
     assistant.status = 'listening'
+    assistant.duplex_mode = 'full'
     return assistant, voice, agent, opener
 
 
@@ -203,3 +204,35 @@ def test_identity_change_between_asr_and_tts_prevents_synthesis(monkeypatch):
         assert app.state()['voice_variant'] is None
     finally:
         app.close()
+
+
+def test_guarded_variant_client_forwards_jarvis_instructions_and_text_only(monkeypatch):
+    from jarvis import JARVIS_PROMPT
+    from lfm3_variants import GuardedVoiceClient
+
+    class Config:
+        def verify(self, variant):
+            return 'model-id'
+
+    class Client:
+        def __init__(self):
+            self.instructions = 'default instructions'
+            self.text_only = False
+
+    monkeypatch.setenv('LOCALVOICE_JARVIS', '1')
+    monkeypatch.setattr(GuardedVoiceClient, '_shared_instructions', None)
+    monkeypatch.setattr(GuardedVoiceClient, '_shared_text_only', False)
+    first = Client()
+    guarded = GuardedVoiceClient(first, Config(), 'standard', 'model-id',
+                                 lambda message: None)
+    guarded.instructions = JARVIS_PROMPT
+    guarded.text_only = True
+    assert first.instructions == JARVIS_PROMPT and first.text_only is True
+
+    # A new client wrapped after set_voice_variant keeps the single-voice setup.
+    variant = Client()
+    wrapped = GuardedVoiceClient(variant, Config(), 'research', 'model-id',
+                                 lambda message: None)
+    assert wrapped.instructions == JARVIS_PROMPT
+    assert variant.instructions == JARVIS_PROMPT
+    assert wrapped.text_only is True and variant.text_only is True

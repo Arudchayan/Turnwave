@@ -10,9 +10,11 @@ context between turns. `first=True` opens a fresh socket, which is how the app
 expresses a context reset after an interruption.
 """
 import base64
+import collections
 import io
 import json
 import os
+import select
 import socket
 import threading
 import time
@@ -27,26 +29,134 @@ except ImportError:  # Kept optional so the HTTP path has no new hard dependency
     websocket = None
 
 from client import CHAT_SYS, TTS_VOICE, Turn
+from audio_utils import (
+    f32_to_pcm16_bytes,
+    pcm16_bytes_to_f32,
+    resample_linear_f32,
+)
 
 
 class RealtimeClient:
-    def __init__(self, url=None, timeout=120, max_output_tokens=512):
+    def __init__(self, url=None, timeout=120, max_output_tokens=512,
+                 deadline=None, connect_deadline=None, rolling_context=None,
+                 max_context_turns=None):
         if websocket is None:
             raise RuntimeError('Realtime transport needs websocket-client')
         self.url = url or os.getenv('LOCALVOICE_REALTIME',
                                    'ws://127.0.0.1:8080/v1/realtime')
         self.base = self.url
         self.timeout = float(timeout)
-        self.max_output_tokens = int(max_output_tokens)
+        self.deadline_s = float(deadline if deadline is not None else
+                                os.getenv('LOCALVOICE_REALTIME_DEADLINE', self.timeout))
+        self.connect_deadline_s = float(
+            connect_deadline if connect_deadline is not None else
+            os.getenv('LOCALVOICE_REALTIME_CONNECT_DEADLINE', min(self.timeout, 10.0)))
+        default_max = int(os.getenv('LOCALVOICE_MAX_OUTPUT_TOKENS', max_output_tokens or 1024))
+        self.max_output_tokens = default_max
+        if rolling_context is None:
+            self.rolling_context = os.getenv(
+                'LOCALVOICE_ROLLING_CONTEXT', '0').strip().lower() in (
+                '1', 'true', 'yes', 'on')
+        else:
+            self.rolling_context = bool(rolling_context)
+        if max_context_turns is None:
+            try:
+                self.max_context_turns = max(
+                    1, int(os.getenv('LOCALVOICE_CLIENT_CONTEXT_TURNS', '8')))
+            except ValueError:
+                self.max_context_turns = 8
+        else:
+            self.max_context_turns = max(1, int(max_context_turns))
+        self._context_turns = 0
+        self._rolling_turns = collections.deque(maxlen=4)
+        self._preserve_rolling_on_first = False
+        self._pending_user_transcript = ""
+        self.sample_rate = 24000
+        self.output_sample_rate = 24000
         self.request_lock = threading.Lock()
         self._lock = threading.Lock()
         self._ws = None
 
+    def preserve_rolling_context_on_next_first(self) -> None:
+        self._preserve_rolling_on_first = True
+
+    def note_user_transcript(self, text: str) -> None:
+        cleaned = " ".join(str(text or "").split()).strip()
+        if not cleaned or not self.rolling_context:
+            return
+        if self._rolling_turns:
+            last_entry = self._rolling_turns[-1]
+            if isinstance(last_entry, str) and last_entry.startswith("- Assistant: "):
+                self._rolling_turns[-1] = f"- User: {cleaned[:120]} | Assistant: {last_entry[len('- Assistant: '):]}"
+                return
+            if isinstance(last_entry, (tuple, list)) and len(last_entry) == 2:
+                u, a = last_entry[0], last_entry[1]
+                if not u and a:
+                    self._rolling_turns[-1] = f"- User: {cleaned[:120]} | Assistant: {a}"
+                    return
+        self._pending_user_transcript = cleaned[:120]
+
+    def _record_rolling_turn(self, user_text, assistant_text):
+        u_str = (user_text or '').strip()
+        if not u_str and self._pending_user_transcript:
+            u_str = self._pending_user_transcript
+            self._pending_user_transcript = ""
+        a_str = (assistant_text or '').strip()
+        if not u_str and not a_str:
+            return
+        if not u_str:
+            self._rolling_turns.append(f"- Assistant: {a_str[:200]}")
+        else:
+            self._rolling_turns.append((u_str[:200], a_str[:200]))
+
+    def rolling_context_summary(self) -> str:
+        """Format recent completed turns for context rollover."""
+        entries = []
+        for item in self._rolling_turns:
+            if isinstance(item, str):
+                entries.append(item)
+            else:
+                user_text, assistant_text = item
+                u = (user_text or '').strip()[:200]
+                a = (assistant_text or '').strip()[:200]
+                if u and a:
+                    entries.append(f"- User: {u}\n  Assistant: {a}")
+                elif a:
+                    entries.append(f"- Assistant: {a}")
+                elif u:
+                    entries.append(f"- User: {u}")
+        summary = "\n".join(entries)
+        return summary[:600]
+
+    def clear_rolling_context(self):
+        self._rolling_turns.clear()
+        self._preserve_rolling_on_first = False
+        self._pending_user_transcript = ''
+
+    def _effective_system_prompt(self, base_prompt=None, rollover_summary=''):
+        base = base_prompt if base_prompt is not None else CHAT_SYS
+        summary = rollover_summary or (self.rolling_context_summary() if self.rolling_context and self._preserve_rolling_on_first else '')
+        if summary:
+            return f"{base}\n\nPrior conversation context:\n{summary}"
+        return base
+
     # -- transport -------------------------------------------------------
-    def _connect(self, instructions, modalities, max_tokens):
-        ws = websocket.create_connection(self.url, timeout=self.timeout)
+    def _connect(self, instructions, modalities, max_tokens, deadline_s=None):
+        """Open and handshake within one total elapsed bound.
+
+        A per-recv timeout is not enough: a server that accepts the socket but
+        never sends `session.updated` would otherwise hold the request lock
+        indefinitely.
+        """
+        limit = self.connect_deadline_s if deadline_s is None else float(deadline_s)
+        started = time.perf_counter()
+        ws = websocket.create_connection(
+            self.url, timeout=max(.05, min(self.timeout, limit)))
         try:
-            created = json.loads(ws.recv())
+            if time.perf_counter() - started >= limit:
+                raise TimeoutError('Realtime handshake timed out.')
+            ws.settimeout(max(.01, min(.2, limit)))
+            created = self._recv_until(ws, started, limit)
             if created.get('type') == 'error':
                 raise RuntimeError(self._error_text(created))
             ws.send(json.dumps({'type': 'session.update', 'session': {
@@ -55,7 +165,7 @@ class RealtimeClient:
                 'max_output_tokens': int(max_tokens),
             }}))
             while True:
-                event = json.loads(ws.recv())
+                event = self._recv_until(ws, started, limit)
                 if event.get('type') == 'error':
                     raise RuntimeError(self._error_text(event))
                 if event.get('type') == 'session.updated':
@@ -69,12 +179,61 @@ class RealtimeClient:
                 pass
             raise
 
+    @staticmethod
+    def _recv_until(ws, started, limit):
+        while True:
+            if time.perf_counter() - started >= limit:
+                raise TimeoutError('Realtime handshake timed out.')
+            try:
+                return json.loads(ws.recv())
+            except (websocket.WebSocketTimeoutException, socket.timeout, TimeoutError):
+                continue
+
+    @staticmethod
+    def _is_socket_alive(ws):
+        if ws is None or not getattr(ws, 'connected', True) or getattr(ws, 'closed', False):
+            return False
+        sock = getattr(ws, 'sock', None)
+        if sock is None:
+            return True
+        try:
+            r, _, _ = select.select([sock], [], [], 0)
+            if r:
+                peek = sock.recv(1, socket.MSG_PEEK)
+                if not peek:
+                    return False
+        except Exception:
+            return False
+        return True
+
     def _ensure(self, first):
         with self._lock:
-            if first and self._ws is not None:
+            rollover_summary = ''
+            if first:
+                saved_pending = self._pending_user_transcript
+                self._context_turns = 0
+                if self._preserve_rolling_on_first:
+                    self._preserve_rolling_on_first = False
+                    if self.rolling_context:
+                        rollover_summary = self.rolling_context_summary()
+                else:
+                    self.clear_rolling_context()
+                if saved_pending:
+                    self._pending_user_transcript = saved_pending
+                if self._ws is not None:
+                    self._close_locked()
+            elif self._ws is not None and self._context_turns >= self.max_context_turns:
+                if self.rolling_context:
+                    rollover_summary = self.rolling_context_summary()
+                self._close_locked()
+                self._context_turns = 0
+            elif self._ws is not None and not self._is_socket_alive(self._ws):
+                if self.rolling_context:
+                    rollover_summary = self.rolling_context_summary()
                 self._close_locked()
             if self._ws is None:
-                self._ws = self._connect(CHAT_SYS, ('text', 'audio'),
+                instructions = self._effective_system_prompt(rollover_summary=rollover_summary)
+                self._ws = self._connect(instructions, ('text', 'audio'),
                                          self.max_output_tokens)
             return self._ws
 
@@ -106,13 +265,28 @@ class RealtimeClient:
         error = event.get('error') or {}
         return str(error.get('message') or error or 'The realtime server reported an error.')
 
-    @staticmethod
-    def _audio(delta):
-        pcm = np.frombuffer(base64.b64decode(delta, validate=True),
-                            dtype='<i2').astype(np.float32) / 32768.0
-        if not np.isfinite(pcm).all():
-            raise ValueError('Non-finite audio samples')
-        return np.clip(pcm, -1, 1)
+    def _audio(self_or_pcm, pcm_bytes=None):
+        if pcm_bytes is None:
+            raw = self_or_pcm
+            self_obj = None
+        else:
+            self_obj = self_or_pcm
+            raw = pcm_bytes
+        if isinstance(raw, str):
+            pcm = base64.b64decode(raw, validate=True)
+        elif isinstance(raw, (bytes, bytearray)):
+            try:
+                pcm = base64.b64decode(raw, validate=True)
+            except Exception:
+                pcm = bytes(raw)
+        else:
+            pcm = bytes(raw)
+        audio = pcm16_bytes_to_f32(pcm)
+        out_rate = getattr(self_obj, 'output_sample_rate', 24000)
+        dst_rate = getattr(self_obj, 'sample_rate', 24000)
+        if out_rate != dst_rate:
+            audio = resample_linear_f32(audio, out_rate, dst_rate)
+        return audio
 
     def _send(self, ws, payload):
         ws.send(json.dumps(payload))
@@ -120,10 +294,21 @@ class RealtimeClient:
     def _stream(self, ws, turn, on_audio=None):
         if not turn.t_req:
             turn.t_req = time.perf_counter()
+        deadline = turn.t_req + self.deadline_s
         while not turn.cancel.is_set():
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                # Set the observable field before raising so a direct caller
+                # that catches the exception still sees the failed turn.
+                turn.error = 'The realtime response timed out.'
+                raise TimeoutError(turn.error)
+            try:
+                ws.settimeout(max(.01, min(.2, remaining)))
+            except Exception:
+                pass
             try:
                 raw = ws.recv()
-            except websocket.WebSocketTimeoutException:
+            except (websocket.WebSocketTimeoutException, socket.timeout, TimeoutError):
                 continue
             except Exception as exc:
                 if turn.cancel.is_set():
@@ -157,8 +342,15 @@ class RealtimeClient:
                 continue
             if kind == 'response.done':
                 response = event.get('response') or {}
-                turn.finish_reason = ('length' if response.get('status') == 'incomplete'
-                                      else 'stop')
+                status = response.get('status')
+                if status == 'incomplete':
+                    turn.finish_reason = 'length'
+                elif status in {'failed', 'cancelled'}:
+                    if status == 'cancelled' and turn.cancel.is_set():
+                        return
+                    raise RuntimeError(self._response_error(response, status))
+                else:
+                    turn.finish_reason = 'stop'
                 return
         # Cancellation observed while waiting. Ask the server to stop if the
         # socket is still usable; the next turn reconnects with first=True.
@@ -167,27 +359,51 @@ class RealtimeClient:
         except Exception:
             pass
 
+    @staticmethod
+    def _response_error(response, status):
+        details = response.get('status_details')
+        if not isinstance(details, dict):
+            details = {}
+        error = details.get('error') or response.get('error') or {}
+        if isinstance(error, dict):
+            message = error.get('message')
+        else:
+            message = error
+        return str(message or ('The realtime response was cancelled.'
+                               if status == 'cancelled' else
+                               'The realtime response failed.'))
+
+
     def _audio_input(self, wav_bytes):
-        with wave.open(io.BytesIO(wav_bytes)) as wav:
-            if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
-                raise ValueError('Realtime input must be mono PCM16')
-            rate = wav.getframerate()
-            pcm = wav.readframes(wav.getnframes())
+        try:
+            with wave.open(io.BytesIO(wav_bytes)) as wav:
+                channels = wav.getnchannels()
+                width = wav.getsampwidth()
+                rate = wav.getframerate()
+                if width != 2:
+                    raise ValueError('expected 16-bit PCM WAV')
+                raw = wav.readframes(wav.getnframes())
+        except (wave.Error, EOFError) as exc:
+            raise ValueError(f"Invalid RIFF/WAVE header: {exc}") from exc
+
+        samples = pcm16_bytes_to_f32(raw)
+        if channels > 1:
+            samples = samples.reshape(-1, channels).mean(axis=1)
         if rate != 16000:
-            samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
-            positions = np.arange(round(len(samples) * 16000 / rate)) * rate / 16000
-            samples = np.interp(positions, np.arange(len(samples)), samples)
-            pcm = (np.clip(samples, -1, 1) * 32767).astype('<i2').tobytes()
-        return pcm
+            samples = resample_linear_f32(samples, rate, 16000)
+        return f32_to_pcm16_bytes(samples)
 
     def chat_turn(self, wav_bytes, turn, first, max_tokens=None,
                   on_audio=None, require_audio=True, _attempt=1, _text_input=None):
-        pcm = self._audio_input(wav_bytes) if _text_input is None else None
+        failed = False
         with self.request_lock:
             ws = None
             try:
                 if turn.cancel.is_set():
                     return
+                # Decode inside the guarded region: an invalid/truncated WAV
+                # must still set turn.error and turn.done for the app.
+                pcm = self._audio_input(wav_bytes) if _text_input is None else None
                 if turn.request_observer is not None:
                     payload = dict(transport='realtime', url=self.url,
                                    max_tokens=int(max_tokens or self.max_output_tokens))
@@ -224,13 +440,43 @@ class RealtimeClient:
                     turn.error = ('The reply reached its length limit before producing audio.'
                                   if turn.truncated else
                                   'The server returned no audio. Please try again.')
+                if not failed and not turn.cancel.is_set() and not turn.error:
+                    self._context_turns += 1
+                    self._record_rolling_turn(_text_input, turn.text)
             except Exception as exc:
+                failed = True
                 if not turn.cancel.is_set():
-                    turn.error = str(exc)
+                    is_conn_error = isinstance(exc, (
+                        ConnectionResetError,
+                        ConnectionAbortedError,
+                        BrokenPipeError,
+                    )) or (websocket is not None and isinstance(exc, (
+                        websocket.WebSocketConnectionClosedException,
+                        websocket.WebSocketBadStatusException,
+                    ))) or (isinstance(exc, OSError) and (
+                        getattr(exc, 'winerror', None) in (10053, 10054, 10038) or
+                        getattr(exc, 'errno', None) in (10053, 10054, 10038)
+                    ))
+                    if is_conn_error and not first and _attempt == 1:
+                        self.close()
+                        turn.text_parts.clear()
+                        turn.audio_frames = 0
+                        turn.audio_samples = 0
+                        turn.first_event = None
+                        turn.headers_s = None
+                        turn.ttft = None
+                        turn.error = None
+                        return self.chat_turn(wav_bytes, turn, first=True, max_tokens=max_tokens,
+                                              on_audio=on_audio, require_audio=require_audio,
+                                              _attempt=2, _text_input=_text_input)
+                if not turn.cancel.is_set() and not turn.error:
+                    turn.error = str(exc) or type(exc).__name__
             finally:
-                if turn.cancel.is_set():
-                    # The server context now contains a partially generated
-                    # response. Close it so the next first=True turn is clean.
+                # A transport error leaves the socket state unknown. Drop it
+                # so the next turn reconnects rather than reusing a silent or
+                # half-consumed stream. Intentional cancellation does the same
+                # because a partial server response remains in context.
+                if failed or turn.cancel.is_set():
                     self.close()
                 turn.done.set()
 
@@ -252,7 +498,8 @@ class RealtimeClient:
                 'max_output_tokens': int(max_tokens)}})
             self._stream(ws, turn, on_audio=on_audio)
         except Exception as exc:
-            turn.error = str(exc)
+            if not turn.cancel.is_set() and not turn.error:
+                turn.error = str(exc) or type(exc).__name__
         finally:
             if ws is not None:
                 try:

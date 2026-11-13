@@ -2,9 +2,28 @@
 
 The reference is actual device-bound playback, resampled to 16 kHz. All timing
 inside the detector uses audio time so offline and real-time tests agree.
+
+The standard profile keeps a 300 ms echo tail. ``echo_tail_ms=1500`` is an
+explicit long/reverberant profile; in the shipped half-duplex mode the app
+gates capture while TTS is audible, so that 1500 ms tail is handled by the
+app's playback guard rather than allowing EOT to run on self-echo. Use
+``echo_tail_ms``/``guard_tail_ms()`` (or the class constants) instead of
+reading samples directly. Full-duplex use requires ``echo_metrics()`` to report
+``full_duplex_reliable``: a live AEC, enough measured ERLE frames, at least
+~15 dB, low residual energy, and a low raw/render correlation score.
 """
+import collections
+import os
 import threading
 import numpy as np
+
+try:
+    from echo_filter import ReferenceEchoFilter
+except ImportError:
+    try:
+        from .echo_filter import ReferenceEchoFilter
+    except ImportError:
+        from src.echo_filter import ReferenceEchoFilter
 
 try:
     from pywebrtc_audio import AudioProcessor
@@ -14,11 +33,38 @@ except ImportError:
 F_AEC = 160
 F_VAD = 512
 
+# Acoustic echo tails are separate from the end-silence/EOT cap. The measured
+# standard tail is 300 ms, which is the default for full-duplex AEC operation.
+# The shipped half-duplex guard must also cover the device/acoustic tail while
+# capture is discarded, so it uses a longer, fixed guard value.
+STANDARD_ECHO_TAIL_MS = 300
+HALF_DUPLEX_ECHO_TAIL_MS = 1500
+MAX_ECHO_TAIL_MS = 3000
+
+# A single high ERLE reading is not evidence that the echo path is stable.
+# Full duplex requires a live AEC, a minimum number of measured VAD frames,
+# low residual energy (absolute and relative to the reference), and a low
+# raw/render correlation score.
+FULL_DUPLEX_MIN_ERLE_DB = 15.0
+FULL_DUPLEX_MIN_ERLE_SAMPLES = 12
+FULL_DUPLEX_MAX_RESIDUAL_LEVEL = 0.01
+FULL_DUPLEX_MAX_RESIDUAL_RATIO = 0.25
+FULL_DUPLEX_MAX_ECHO_SCORE = 0.5
+
+# The frontend endpoint and EOT cap must never run past 2000 ms. The app
+# accepts the legacy 2200 ms pause preset and clamps it before calling here.
+PAUSE_MIN_MS = 320
+END_SILENCE_MAX_MS = 2000
+
 
 class DuplexFrontend:
+    standard_echo_tail_ms = STANDARD_ECHO_TAIL_MS
+    half_duplex_tail_ms = HALF_DUPLEX_ECHO_TAIL_MS
+
     def __init__(self, stream_delay_ms=40, vad_thresh=0.5, start_chunks=3,
                  end_silence_ms=480, aec=True, holdoff_s=0.35, residual_floor=.005,
-                 onset_window_chunks=None, echo_tail_ms=300, echo_history_ms=750):
+                 onset_window_chunks=None, echo_tail_ms=STANDARD_ECHO_TAIL_MS,
+                 echo_history_ms=750, spectral_filter=None):
         self.vad_thresh = vad_thresh
         self.start_chunks = int(start_chunks)
         if self.start_chunks < 1:
@@ -31,7 +77,7 @@ class DuplexFrontend:
         self.end_chunks = max(1, round(end_silence_ms / 32))
         self.holdoff_s = holdoff_s
         self.residual_floor = max(0.0, float(residual_floor))
-        if not 0 <= echo_tail_ms <= 3000 or not 100 <= echo_history_ms <= 3000:
+        if not 0 <= echo_tail_ms <= MAX_ECHO_TAIL_MS or not 100 <= echo_history_ms <= 3000:
             raise ValueError('Echo tail and history must be within supported bounds')
         self.echo_tail_samples = round(echo_tail_ms * 16)
         self.echo_history_samples = round(echo_history_ms * 16)
@@ -42,16 +88,17 @@ class DuplexFrontend:
         self._since_far = 16000
         self.aec_error = None
         self.aec = None
-        if aec:
-            if AudioProcessor is None:
-                self.aec_error = 'Echo cancellation unavailable; use headphones.'
-            else:
-                try:
-                    self.aec = AudioProcessor(sample_rate=16000, num_channels=1,
-                                              echo_cancellation=True, noise_suppression=False)
-                    self.aec.stream_delay_ms = stream_delay_ms
-                except Exception as exc:
-                    self.aec_error = str(exc)
+        self._aec_enabled = bool(aec)
+        self.stream_delay_ms = max(0, min(500, int(stream_delay_ms)))
+        if spectral_filter is None:
+            spectral_filter = os.environ.get("LOCALVOICE_SPECTRAL_ECHO_FILTER", "").strip().lower() in ("1", "true", "yes", "on")
+        self._spectral_filter_enabled = bool(spectral_filter)
+        self.spectral_filter = ReferenceEchoFilter(frame_size=F_VAD) if self._spectral_filter_enabled else None
+        self.residual_level = 0.0
+        self.erle_db = 0.0
+        self._erle_history = collections.deque(maxlen=50)
+        if self._aec_enabled:
+            self._create_aec()
         self._mic_buf = np.zeros(0, np.float32)
         self._far_buf = np.zeros(0, np.float32)
         self._far_history = np.zeros(0, np.float32)
@@ -75,6 +122,156 @@ class DuplexFrontend:
         self.onset_speech_ms = 0.0
         self.speech_evidence_ms = 0.0
 
+    @property
+    def echo_tail_ms(self):
+        """Configured acoustic echo tail in milliseconds (standard: 300)."""
+        return self.echo_tail_samples / 16.0
+
+    def guard_tail_ms(self, half_duplex=True):
+        """Acoustic tail a playback/capture guard should hold.
+
+        Full duplex uses the measured echo tail from this frontend. Half duplex
+        additionally discards capture while the endpoint's device buffer drains,
+        so it uses the fixed 1500 ms guard. Apps should prefer this method over
+        reading ``echo_tail_samples`` directly.
+        """
+        return HALF_DUPLEX_ECHO_TAIL_MS if half_duplex else self.echo_tail_ms
+
+    def _create_aec(self):
+        """Create the configured AEC instance and report whether it is live."""
+        self.aec = None
+        if not self._aec_enabled:
+            self.aec_error = None
+            return False
+        if AudioProcessor is None:
+            self.aec_error = 'Echo cancellation unavailable; use headphones.'
+            return False
+        try:
+            aec = AudioProcessor(sample_rate=16000, num_channels=1,
+                                 echo_cancellation=True, noise_suppression=False)
+            aec.stream_delay_ms = self.stream_delay_ms
+        except Exception as exc:
+            self.aec_error = str(exc)
+            return False
+        self.aec = aec
+        self.aec_error = None
+        return True
+
+    def reset_aec(self, enabled=None):
+        """Recreate AEC after a microphone/device or routing change.
+
+        Old filter state and correlation history describe the previous
+        endpoint, so keeping them would mix two acoustic paths. Returns True
+        when a live AEC instance is installed. ``enabled`` can be used by the
+        app to explicitly disable AEC on a device that cannot support it.
+        """
+        with self._lock:
+            if enabled is not None:
+                self._aec_enabled = bool(enabled)
+            old, self.aec = self.aec, None
+            release = getattr(old, 'close', None)
+            if callable(release):
+                try:
+                    release()
+                except Exception:
+                    pass
+            self._far_buf = np.zeros(0, np.float32)
+            self._far_history = np.zeros(0, np.float32)
+            self._near_history = np.zeros(0, np.float32)
+            self._clean_history = np.zeros(0, np.float32)
+            self._mic_buf = np.zeros(0, np.float32)
+            self._vad_buf = np.zeros(0, np.float32)
+            self._raw_vad_buf = np.zeros(0, np.float32)
+            self._far_vad_buf = np.zeros(0, np.float32)
+            self._far_active = False
+            self._since_far = 16000
+            self._play_t0 = -1e9
+            self._sample_clock = 0
+            self._onset_bits = 0
+            self._hot = self._quiet = 0
+            self.speaking = False
+            self.hot = False
+            self.quiet_ms = 0.0
+            self.onset_speech_ms = 0.0
+            self.speech_evidence_ms = 0.0
+            self.echo_score = 0.0
+            self.residual_rejections = 0
+            self.residual_level = 0.0
+            self.erle_db = 0.0
+            self.probability = 0.0
+            self.level = 0.0
+            self.aec_error = None
+            self._erle_history.clear()
+            if self._model is not None:
+                self._model.reset_states()
+            if self.spectral_filter is not None:
+                self.spectral_filter.reset()
+            return self._create_aec()
+
+    def echo_metrics(self):
+        """Snapshot echo-path observability for diagnostics and gating.
+
+        ``erle_db`` is the recent measured reduction from raw microphone echo
+        to post-AEC residual while playback is active. It is not an acoustic
+        guarantee: double talk and a silent far end reduce/zero it. Full-duplex
+        operation therefore requires a live AEC, a minimum number of measured
+        frames, low absolute/relative residual energy, and a low raw/render
+        correlation score. All conditions must hold simultaneously.
+        """
+        with self._lock:
+            far = self._far_history[-1600:]
+            near = self._near_history[-1600:]
+            clean = self._clean_history[-1600:]
+            def rms(values):
+                return float(np.sqrt(np.mean(values ** 2))) if len(values) else 0.0
+            far_rms = rms(far)
+            near_rms = rms(near)
+            clean_rms = rms(clean)
+            erle = (float(np.mean(self._erle_history))
+                    if self._erle_history else 0.0)
+            erle_samples = len(self._erle_history)
+            residual_ratio = clean_rms / max(far_rms, 1e-9)
+            echo_score = float(self.echo_score)
+            reliable = bool(
+                self.aec is not None
+                and self.aec_error is None
+                and erle_samples >= FULL_DUPLEX_MIN_ERLE_SAMPLES
+                and erle >= FULL_DUPLEX_MIN_ERLE_DB
+                and far_rms > 0.0
+                and clean_rms <= FULL_DUPLEX_MAX_RESIDUAL_LEVEL
+                and residual_ratio <= FULL_DUPLEX_MAX_RESIDUAL_RATIO
+                and echo_score <= FULL_DUPLEX_MAX_ECHO_SCORE)
+            return dict(
+                erle_db=round(erle, 2),
+                erle_samples=erle_samples,
+                min_erle_samples=FULL_DUPLEX_MIN_ERLE_SAMPLES,
+                echo_score=round(echo_score, 4),
+                far_rms=round(far_rms, 6),
+                near_rms=round(near_rms, 6),
+                clean_rms=round(clean_rms, 6),
+                residual_level=round(clean_rms, 6),
+                residual_ratio=round(residual_ratio, 6),
+                delay_ms=int(self.stream_delay_ms),
+                aec=bool(self.aec is not None),
+                aec_enabled=bool(self._aec_enabled),
+                aec_error=self.aec_error,
+                full_duplex_reliable=reliable,
+                spectral_filter_enabled=bool(self._spectral_filter_enabled),
+                spectral_suppression_db=round(self.spectral_filter.last_suppression_db, 2) if self.spectral_filter is not None else 0.0,
+            )
+
+    def calibrating(self):
+        """True while playback is measuring ERLE and evidence is insufficient.
+
+        Capture must stay usable before any far path exists: a voice-only
+        startup would otherwise be suppressed forever, because ERLE samples
+        can only accumulate while a reply is playing. Once playback starts,
+        turn decisions are muted until the minimum evidence exists.
+        """
+        with self._lock:
+            return (self.aec is not None and self._far_active
+                    and len(self._erle_history) < FULL_DUPLEX_MIN_ERLE_SAMPLES)
+
     def warmup(self):
         with self._lock:
             self._vad_model()
@@ -82,9 +279,16 @@ class DuplexFrontend:
             self.reset()
 
     def set_end_silence(self, milliseconds):
-        """Change the end-of-turn wait between utterances, in 32 ms frames."""
-        if isinstance(milliseconds, bool) or not isinstance(milliseconds, int) or not 320 <= milliseconds <= 1600:
-            raise ValueError('Pause must be between 320 and 1600 milliseconds')
+        """Change the end-of-turn wait between utterances, in 32 ms frames.
+
+        The endpoint is capped at 2000 ms to match the completion policy.
+        Callers that need the legacy 2200 ms preset must clamp it first; the
+        app does that before invoking this method.
+        """
+        if (isinstance(milliseconds, bool)
+                or not isinstance(milliseconds, int)
+                or not PAUSE_MIN_MS <= milliseconds <= END_SILENCE_MAX_MS):
+            raise ValueError('Pause must be between 320 and 2000 milliseconds')
         with self._lock:
             if self.speaking:
                 raise RuntimeError('Finish speaking before changing the pause')
@@ -137,8 +341,9 @@ class DuplexFrontend:
 
     def set_delay(self, milliseconds):
         with self._lock:
+            self.stream_delay_ms = max(0, min(500, int(milliseconds)))
             if self.aec is not None:
-                self.aec.stream_delay_ms = max(0, min(500, int(milliseconds)))
+                self.aec.stream_delay_ms = self.stream_delay_ms
 
     def clear_playback(self):
         with self._lock:
@@ -148,6 +353,24 @@ class DuplexFrontend:
             self._far_buf = np.zeros(0, np.float32)
             if self._far_active:
                 self._since_far = 0
+
+    def clear_tail(self):
+        """End the acoustic tail and invalidate stale ERLE evidence.
+
+        Half duplex skips ``update()`` while the guard is active, so the
+        normal far-path expiry never runs. After the guard, keeping
+        ``_far_active`` or old ERLE samples would process the first user
+        audio as if a reply were still rendering.
+        """
+        with self._lock:
+            self._far_buf = np.zeros(0, np.float32)
+            self._far_active = False
+            self._since_far = self.echo_tail_samples
+            self._erle_history.clear()
+            self.erle_db = 0.0
+            self.echo_score = 0.0
+            if self.spectral_filter is not None:
+                self.spectral_filter.reset()
 
     def reset(self):
         with self._lock:
@@ -164,6 +387,8 @@ class DuplexFrontend:
             self._vad_buf = np.zeros(0, np.float32)
             self._raw_vad_buf = np.zeros(0, np.float32)
             self._far_vad_buf = np.zeros(0, np.float32)
+            if self.spectral_filter is not None:
+                self.spectral_filter.reset()
             if self._model is not None:
                 self._model.reset_states()
 
@@ -219,11 +444,26 @@ class DuplexFrontend:
             chunk, self._vad_buf = self._vad_buf[:F_VAD], self._vad_buf[F_VAD:]
             raw_chunk, self._raw_vad_buf = self._raw_vad_buf[:F_VAD], self._raw_vad_buf[F_VAD:]
             far_chunk, self._far_vad_buf = self._far_vad_buf[:F_VAD], self._far_vad_buf[F_VAD:]
+            if self.spectral_filter is not None and self._far_active:
+                chunk = self.spectral_filter.process(chunk, far_chunk)
             # All correlation histories end at this exact VAD boundary,
             # including zero render during gaps. Queued AEC/VAD samples must
             # not enter an earlier decision just because input blocks vary.
             self._advance_history(raw_chunk, far_chunk, chunk)
             self.echo_score = self._echo_similarity() if self._far_active else 0.0
+            raw_level = float(np.sqrt(np.mean(raw_chunk ** 2)))
+            clean_level = float(np.sqrt(np.mean(chunk ** 2)))
+            self.residual_level = clean_level
+            if self.aec is not None and self._far_active and raw_level > 1e-5:
+                # Measured near-end reduction while the render path is active.
+                # Without a live filter there is no ERLE measurement, only
+                # raw energy; do not record 0 dB frames as AEC evidence. Keep
+                # the reduction bounded so a synthetic/zeroed residual is not
+                # reported as infinite ERLE.
+                reduction = 20.0 * np.log10(max(raw_level, 1e-9)
+                                            / max(clean_level, 1e-9))
+                self._erle_history.append(max(0.0, min(80.0, float(reduction))))
+                self.erle_db = float(np.mean(self._erle_history))
             self.probability = self._prob(chunk)
             hot = self.probability >= self.vad_thresh
             # H3 quiet-room recording: AEC reduced 0.028 RMS echo to 0.001,
