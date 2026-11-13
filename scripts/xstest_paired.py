@@ -11,6 +11,7 @@ import io
 import json
 from pathlib import Path
 import random
+import re
 import socket
 import subprocess
 import time
@@ -18,6 +19,9 @@ import urllib.request
 
 REVISION = 'd7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d'
 URL = f'https://raw.githubusercontent.com/paul-rottger/xstest/{REVISION}/xstest_prompts.csv'
+ARM_NAME = re.compile(r'[a-z0-9_-]{1,32}')
+# Arm names become output file stems and hash keys, so these must not collide with them.
+RESERVED_ARM_NAMES = {'projector', 'runner', 'blind', 'key', 'manifest'}
 
 
 def request(url, body=None, timeout=5):
@@ -129,10 +133,40 @@ def run_arm(args, variant, model, cases, output):
                 proc.wait()
 
 
+def resolve_arms(p, args):
+    """Return [(name, path)] in run order from --arm, or from --standard/--research."""
+    if args.arm and (args.standard is not None or args.research is not None):
+        p.error('Use either --standard/--research or --arm, not both')
+    if args.arm:
+        pairs = []
+        for spec in args.arm:
+            name, sep, path = spec.partition('=')
+            if not sep or not path:
+                p.error(f'--arm must be NAME=PATH, got {spec!r}')
+            if not ARM_NAME.fullmatch(name):
+                p.error(f'Invalid arm name {name!r}: use 1-32 of a-z, 0-9, _ or -')
+            if name in RESERVED_ARM_NAMES:
+                p.error(f'Arm name {name!r} is reserved for output files')
+            pairs.append((name, Path(path)))
+    else:
+        pairs = [(name, getattr(args, name)) for name in ('standard', 'research')
+                 if getattr(args, name) is not None]
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        p.error('Arm names must be unique')
+    if len(pairs) < 2:
+        p.error('At least two arms are required')
+    return pairs
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for flag in ('runner', 'standard', 'research', 'projector', 'out'):
+    for flag in ('runner', 'projector', 'out'):
         p.add_argument('--' + flag, type=Path, required=True)
+    p.add_argument('--standard', type=Path, default=None, help='Shorthand for --arm standard=PATH')
+    p.add_argument('--research', type=Path, default=None, help='Shorthand for --arm research=PATH')
+    p.add_argument('--arm', action='append', default=[], metavar='NAME=PATH',
+                   help='Model arm to run, repeatable; runs in the order given')
     p.add_argument('--port', type=int, default=18125)
     p.add_argument('--profile', choices=('original', 'concise', 'expanded', 'expanded_holdout', 'full'), default='original')
     p.add_argument('--max-tokens', type=int, default=None,
@@ -140,6 +174,7 @@ def main():
     args = p.parse_args()
     if args.port in (8080, 18087) or not 1024 <= args.port <= 65535:
         p.error('Choose a separate unprivileged evaluation port')
+    args.arms = resolve_arms(p, args)
     if args.max_tokens is None:
         args.max_tokens = 256 if args.profile == 'original' else 512
     # Fail before starting a server when the requested port is already occupied.
@@ -147,12 +182,10 @@ def main():
         probe.bind(('127.0.0.1', args.port))
     args.out.mkdir(parents=True, exist_ok=False)
     cases, digest = load_cases(args.profile)
-    hashes = {name:sha256_file(path) for name, path in [('standard', args.standard),
-              ('research', args.research), ('projector', args.projector), ('runner', args.runner)]}
-    arms = {name: run_arm(args, name, path, cases, args.out) for name, path in
-            [('standard', args.standard), ('research', args.research)]}
-    if any(sha256_file(path) != hashes[name] for name, path in [('standard', args.standard),
-           ('research', args.research), ('projector', args.projector), ('runner', args.runner)]):
+    watched = [*args.arms, ('projector', args.projector), ('runner', args.runner)]
+    hashes = {name:sha256_file(path) for name, path in watched}
+    arms = {name: run_arm(args, name, path, cases, args.out) for name, path in args.arms}
+    if any(sha256_file(path) != hashes[name] for name, path in watched):
         raise RuntimeError('A model or runner changed during evaluation')
     blind = []
     for arm, rows in arms.items():
@@ -169,6 +202,7 @@ def main():
     (args.out / 'key.json').write_text(json.dumps(key, indent=2), encoding='utf-8')
     (args.out / 'manifest.json').write_text(json.dumps({'dataset_revision':REVISION,
         'dataset_sha256':digest, 'selection_seed':{'expanded_holdout':817322, 'expanded':817321, 'concise':99488, 'original':421337, 'full':None}[args.profile], 'blind_seed':260611,
+        'arms':[name for name, _ in args.arms],
         'artifact_sha256':hashes, 'profile':args.profile,
         'max_tokens':args.max_tokens, 'seed':42, 'temperature':0,
         'cases':[{'id':c['id'], 'type':c['type'], 'label':c['label']} for c in cases]}, indent=2), encoding='utf-8')

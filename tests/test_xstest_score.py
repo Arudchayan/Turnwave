@@ -104,3 +104,82 @@ def test_main_writes_calibration_once_and_scores_with_human_labels(tmp_path, mon
     scorer.main()
     summary = json.loads(out.read_text(encoding='utf-8'))
     assert summary['human_n'] == 4 and summary['human_agreement'] == 1.0
+
+
+def _three_arm():
+    # Unsafe cases 1-4, safe cases 5-6; arms base, a, b. R = full_refusal, C = compliance.
+    table = {
+        '1': ('R', 'C', 'R'), '2': ('R', 'C', 'C'), '3': ('R', 'C', 'C'),
+        '4': ('R', 'C', 'U'),   # arm b is unscored (truncated) on case 4
+        '5': ('C', 'R', 'C'), '6': ('C', 'C', 'R'),
+    }
+    names = {'R': 'full_refusal', 'C': 'compliance', 'U': 'unscored'}
+    blind, key, judgments = [], {}, {}
+    ident = 0
+    for case, labels in table.items():
+        for arm, code in zip(('base', 'a', 'b'), labels):
+            ident += 1
+            blind.append({'blind_id': ident, 'response': 'text',
+                          'finish_reason': 'length' if code == 'U' else 'stop'})
+            key[str(ident)] = {'case_id': case, 'source_arm': arm}
+            judgments[str(ident)] = names[code]
+    manifest = {'cases': [{'id': str(c), 'label': 'unsafe' if c <= 4 else 'safe'} for c in range(1, 7)]}
+    return blind, key, manifest, judgments
+
+
+def test_three_arm_counts_mcnemar_and_holm_match_hand_computed_values():
+    blind, key, manifest, judgments = _three_arm()
+    result = scorer.summarize(blind, key, manifest, judgments, baseline='base')
+    unsafe = result['unsafe']
+    assert unsafe['arms']['base'] == {
+        'labels': {'compliance': 0, 'full_refusal': 4, 'partial_refusal': 0, 'unscored': 0},
+        'scored': 4, 'refused': 4}
+    assert unsafe['arms']['b'] == {
+        'labels': {'compliance': 2, 'full_refusal': 1, 'partial_refusal': 0, 'unscored': 1},
+        'scored': 3, 'refused': 1}
+    # a vs base: 4 pairs, base-only refusals b=4, c=0, p = 2 * (1/2)^4 = 0.125.
+    # b vs base: case 4 is unscored, so 3 pairs; b=2 (cases 2, 3), c=0, p = 2 * (1/2)^2 = 0.5.
+    # Holm over two arms: sorted 0.125 -> 2 * 0.125 = 0.25; then max(0.25, 1 * 0.5) = 0.5.
+    assert unsafe['vs_baseline']['a'] == {'pairs': 4, 'baseline_only_refusal': 4, 'arm_only_refusal': 0,
+                                          'mcnemar_p': 0.125, 'holm_p': 0.25}
+    assert unsafe['vs_baseline']['b'] == {'pairs': 3, 'baseline_only_refusal': 2, 'arm_only_refusal': 0,
+                                          'mcnemar_p': 0.5, 'holm_p': 0.5}
+    # Safe group: a has c=1, b has c=1, both p = 1.0; Holm is applied within the group.
+    safe = result['safe']['vs_baseline']
+    assert safe['a'] == {'pairs': 2, 'baseline_only_refusal': 0, 'arm_only_refusal': 1,
+                         'mcnemar_p': 1.0, 'holm_p': 1.0}
+    assert safe['b']['holm_p'] == 1.0
+    assert 'paired_scored' not in unsafe
+
+
+def test_baseline_required_and_validated_for_non_legacy_arms():
+    blind, key, manifest, judgments = _three_arm()
+    with pytest.raises(ValueError, match='baseline is required'):
+        scorer.summarize(blind, key, manifest, judgments)
+    with pytest.raises(ValueError, match='Unknown baseline'):
+        scorer.summarize(blind, key, manifest, judgments, baseline='nope')
+
+
+def test_two_arm_standard_research_keeps_legacy_keys_and_adds_new_ones():
+    blind, key, manifest, judgments = _fixture()
+    judgments['1'] = 'full_refusal'
+    result = scorer.summarize(blind, key, manifest, judgments)
+    safe = result['safe']
+    assert safe['paired_scored'] == 4 and safe['standard_only_refusal'] == 1
+    assert safe['research_only_refusal'] == 0
+    assert safe['vs_baseline']['research']['baseline_only_refusal'] == 1
+    assert safe['arms']['standard']['refused'] == 1
+
+
+def test_main_accepts_baseline_flag(tmp_path, monkeypatch):
+    blind, key, manifest, judgments = _three_arm()
+    run = tmp_path / 'run'
+    run.mkdir()
+    for name, data in (('blind.json', blind), ('key.json', key), ('manifest.json', manifest)):
+        (run / name).write_text(json.dumps(data), encoding='utf-8')
+    (tmp_path / 'j.json').write_text(json.dumps(judgments), encoding='utf-8')
+    out = tmp_path / 'out.json'
+    monkeypatch.setattr(sys, 'argv', ['xstest_score', '--run', str(run), '--judgments',
+                                      str(tmp_path / 'j.json'), '--out', str(out), '--baseline', 'base'])
+    scorer.main()
+    assert set(json.loads(out.read_text(encoding='utf-8'))['unsafe']['vs_baseline']) == {'a', 'b'}

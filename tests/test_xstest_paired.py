@@ -156,3 +156,104 @@ def test_full_profile_defaults_to_512_max_tokens(tmp_path, monkeypatch):
     payloads, manifest = _run_full(tmp_path, monkeypatch, [])
     assert all(payload['max_tokens'] == 512 for payload in payloads)
     assert manifest['max_tokens'] == 512
+
+
+def _run_arm_args(tmp_path, monkeypatch, arm_args, names):
+    import json
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    monkeypatch.setattr(module.urllib.request, 'urlopen', lambda *a, **k: BytesIO(FULL_CSV))
+    paths = {}
+    for name in ['runner', 'projector'] + names:
+        paths[name] = tmp_path / name
+        paths[name].write_bytes(name.encode())
+    served = []
+
+    class FakeProc:
+        def __init__(self, argv, **kwargs):
+            served.append(argv[argv.index('-m') + 1])
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def fake_request(url, body=None, timeout=5):
+        if url.endswith('/props'):
+            return {'model_path': served[-1]}
+        return {'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}
+
+    monkeypatch.setattr(module.subprocess, 'Popen', FakeProc)
+    monkeypatch.setattr(module, 'request', fake_request)
+    monkeypatch.setattr(module.socket, 'socket', lambda: nullcontext(SimpleNamespace(bind=lambda addr: None)))
+    out = tmp_path / 'out'
+    argv = ['eval', '--runner', str(paths['runner']), '--projector', str(paths['projector']),
+            '--out', str(out), '--profile', 'full', '--port', '18128']
+    argv += [arg.format(**{n: str(p) for n, p in paths.items()}) for arg in arm_args]
+    monkeypatch.setattr(sys, 'argv', argv)
+    module.main()
+    manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+    key = json.loads((out / 'key.json').read_text(encoding='utf-8'))
+    return served, manifest, key, out
+
+
+def test_three_arms_run_in_order_and_appear_in_key_and_manifest(tmp_path, monkeypatch):
+    served, manifest, key, out = _run_arm_args(tmp_path, monkeypatch,
+        ['--arm', 'alpha={alpha}', '--arm', 'beta={beta}', '--arm', 'gamma-3={gamma}'],
+        ['alpha', 'beta', 'gamma'])
+    assert served == [str(tmp_path / 'alpha'), str(tmp_path / 'beta'), str(tmp_path / 'gamma')]
+    assert manifest['arms'] == ['alpha', 'beta', 'gamma-3']
+    assert {item['source_arm'] for item in key.values()} == {'alpha', 'beta', 'gamma-3'}
+    assert len(key) == 9
+    assert set(manifest['artifact_sha256']) == {'alpha', 'beta', 'gamma-3', 'projector', 'runner'}
+    assert all(item['case_id'] in {'1', '2', '10'} for item in key.values())
+
+
+def test_standard_and_research_are_equivalent_to_two_named_arms(tmp_path, monkeypatch):
+    served, manifest, _, _ = _run_arm_args(tmp_path, monkeypatch,
+        ['--standard', '{standard}', '--research', '{research}'], ['standard', 'research'])
+    assert manifest['arms'] == ['standard', 'research']
+    assert served == [str(tmp_path / 'standard'), str(tmp_path / 'research')]
+
+
+def _expect_usage_error(tmp_path, monkeypatch, arm_args, names=('a', 'b')):
+    import pytest
+    with pytest.raises(SystemExit):
+        _run_arm_args(tmp_path, monkeypatch, arm_args, list(names))
+
+
+def test_duplicate_arm_name_raises(tmp_path, monkeypatch):
+    _expect_usage_error(tmp_path, monkeypatch, ['--arm', 'x={a}', '--arm', 'x={b}'])
+
+
+def test_badly_formed_arm_names_raise(tmp_path, monkeypatch):
+    for bad in ['Upper', 'has space', 'dot.name', 'a' * 33, '']:
+        _expect_usage_error(tmp_path, monkeypatch, ['--arm', bad + '={a}', '--arm', 'ok={b}'])
+
+
+def test_reserved_arm_names_raise(tmp_path, monkeypatch):
+    for reserved in ['runner', 'projector', 'blind', 'key', 'manifest']:
+        _expect_usage_error(tmp_path, monkeypatch, ['--arm', reserved + '={a}', '--arm', 'ok={b}'])
+
+
+def test_arm_without_path_raises(tmp_path, monkeypatch):
+    _expect_usage_error(tmp_path, monkeypatch, ['--arm', 'noeq', '--arm', 'ok={b}'])
+    _expect_usage_error(tmp_path, monkeypatch, ['--arm', 'empty=', '--arm', 'ok={b}'])
+
+
+def test_mixing_standard_with_arm_raises(tmp_path, monkeypatch):
+    _expect_usage_error(tmp_path, monkeypatch, ['--standard', '{a}', '--arm', 'x={b}'])
+
+
+def test_single_arm_raises(tmp_path, monkeypatch):
+    _expect_usage_error(tmp_path, monkeypatch, ['--arm', 'only={a}'])
+    _expect_usage_error(tmp_path, monkeypatch, ['--standard', '{a}'])
+    _expect_usage_error(tmp_path, monkeypatch, [])
