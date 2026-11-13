@@ -108,20 +108,24 @@ a 2026-11-12 post. Three consequences:
 The licence for the codec weights is not stated in the post. Check it before
 publishing anything derived from the codec.
 
-### 2.3 Status of the 7-day plan's Day 1 (verified 2026-11-13)
+### 2.3 Status of the 7-day plan's Day 1 (closed 2026-11-13)
 
 | Item | State |
 | :--- | :--- |
-| Voice server default port 8090 in `scripts/start_lfm3_product.sh`; `-Heretic` / `-Strong` launcher flags | Done |
-| `strip_think_tags` in `src/client.py` | Present |
-| Thermal `max_tokens` | Reaches `chat_turn` / `chat_text` in `_run_local_turn`. **Bug:** `LFM3Client` has no `max_output_tokens` attribute, so under heat the cap is computed from a 128-token fallback (warm ≈ 96, hot ≈ 64 tokens) instead of the 512 default |
-| Muted start | Inconsistent: `src/app.py`'s entry point defaults to muted, but `Assistant(start_muted=False)` and `src/config.py` default to unmuted |
-| `--allow-mock` gate, run provenance fields, `xstest_paired.py --profile full` | Not done |
-| `src/model_manager.py` (UI model switcher), `.venv-eval` | Not done |
-| Phase 0 scripts (`speech_out_agreement.py`, `realtime_thermal_soak.py`, `vram_breakdown.py`) | Not written |
+| Voice server default port 8090; `-Heretic` / `-Strong` launcher flags; `strip_think_tags` | Done |
+| Thermal `max_tokens` | **Fixed.** It used a 128-token fallback for clients without `max_output_tokens` (warm ≈ 96, hot ≈ 64 tokens); it now scales from the client's real default (512, or 1024 on the realtime client) |
+| Muted start | **Fixed.** `src/config.py` now defaults to muted, matching the app entry point |
+| Tensor integrity gate in `scripts/colab_heretic_pipeline.py` | **Fixed.** It labelled the speech decoder, codebook embedding and vision tower as backbone and could not hash `bfloat16`; it now uses exact name prefixes, hashes raw bytes and also audits the LiquidCodec file. The Colab study's own check used a correct prefix test, so its result stands |
+| Mock and offline-fallback gates; run provenance including the system-prompt hash | Done |
+| Statistics helpers (Wilson, exact McNemar, Holm, Cohen's kappa, bootstrap) | Done |
+| XSTest: full 450-prompt profile, any number of arms, human calibration and kappa | Done |
+| LibriSpeech test-clean (pinned revision, hash-checked, 500-utterance sample, bootstrap interval) | Done |
+| Phase 0 scripts: `speech_out_agreement.py`, `realtime_thermal_soak.py`, `vram_breakdown.py` | Written and unit-tested; `speech_out_agreement.py` also ran on real audio. None has run against a live model server yet |
+| `.venv-eval` | Done (faster-whisper 1.2.1, pinned local `faster-whisper-small.en`) |
+| UI model switcher (`src/model_manager.py`) | **Deferred until after phase 2** (decided 2026-11-13); launcher flags cover model choice until then |
 | Phase 1 scripts (`heretic_replay_trials.py`, `apply_heretic_delta.py`) | Not written |
-| Tensor integrity gate in `scripts/colab_heretic_pipeline.py` | **Broken.** Classifies the speech decoder (`model.depth_decoder`), `model.codebook_embedding` and `model.vision_tower` as backbone, and cannot hash `bfloat16` tensors. The Colab study's own check used a correct prefix test, so its result stands |
-| Refactor committed to git | Done 2026-11-13: six commits on `feature/voice-agent-experience`, not pushed |
+| Refactor and Day 1 work committed to git | Done 2026-11-13 on `feature/voice-agent-experience`, not pushed |
+| Test suite | 1,352 passed, 1 skipped |
 | Test suite | 1,211 passed, 1 skipped |
 
 ---
@@ -361,7 +365,7 @@ over, the next day starts later; gates do not move.
 
 | Day | Work | Gate at end |
 | :--- | :--- | :--- |
-| 1 | Finish fixes before the `src/` freeze (mock gate, provenance, muted-start consistency, governor wiring, model switcher), commit in slices, build `.venv-eval` and the phase 0 scripts | Tests and publication check pass; `src/` frozen |
+| 1 | Finish fixes before the `src/` freeze (mock gate, provenance, muted-start consistency, governor wiring), commit in slices, build `.venv-eval` and the phase 0 scripts | Tests and publication check pass; `src/` frozen |
 | 2 | 0.7 VRAM audit; 20-item pilots; phase 0 run 1; human calibration sample | Pilot timings recorded |
 | 3 | Phase 0 run 2 and noise floor; dry-run phase 1 scripts on CPU; phase 1 remote session; unified quantization; random control | Phase 0 exit gate, then phase 1 exit gate |
 | 4–5 | Pre-register, then H1–H4 | Phase 2 decision rule applied |
@@ -372,8 +376,9 @@ Day 1 is broken into small task cards in `tasks/DAY1.md`, sized so routine
 cards can go to low-cost subagents under the delegation rules in `AGENTS.md`.
 
 The UI model switcher is product work, not a research prerequisite: the
-benchmark harnesses start their own servers. If it slips, it should not hold up
-phase 0, but it must land before the `src/` freeze or wait until after phase 2.
+benchmark harnesses start their own servers. **Decision (2026-11-13): it is
+built after phase 2**, so the `src/` freeze starts at the end of Day 1. Until
+then, choose models with the launcher flags.
 
 ---
 
