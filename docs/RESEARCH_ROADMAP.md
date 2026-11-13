@@ -88,6 +88,26 @@ How the edit is built matters for the controls and the export:
 
 None of these weights exist any more. Only the recipes survive.
 
+### 2.3a The audio codec is a separate component
+
+LFM3-Omni-2B's audio tokenizer, `audio_tokenizer/model.safetensors` (203
+tensors, 73.6M parameters), is **LiquidCodec** (`LiquidCodecModel`: 24 kHz,
+12.5 Hz frames of 80 ms, 12 codebooks, causal encoder). LiquidAI described it in
+a 2026-11-12 post. Three consequences:
+
+- The 665-tensor integrity gate covers only `model.safetensors`, so the codec
+  has never been audited. Heretic should not touch it, but the gate must check it.
+- A codec round trip (encode, then decode reference speech) sets the best speech
+  quality and intelligibility the model can reach. It separates codec loss from
+  model drift in H3.
+- The codec encoder is small and causal. That makes it a cheaper candidate than
+  the Conformer audio encoder for RQ3 features. LiquidAI's speed figures come
+  from a single-threaded Apple M4 Max CPU, so they must be re-measured on the
+  target laptop.
+
+The licence for the codec weights is not stated in the post. Check it before
+publishing anything derived from the codec.
+
 ### 2.3 Status of the 7-day plan's Day 1 (verified 2026-11-13)
 
 | Item | State |
@@ -221,7 +241,7 @@ Phase 3 is independent of phase 2's outcome and may overlap it.
 | 0.2 | **Noise floor.** Run the unmodified Q4_K_M model twice through 0.3–0.6 | Run-to-run variation known for every primary endpoint |
 | 0.3 | **Refusal instrument.** Full XSTest (250 safe + 200 unsafe; confirm counts against the pinned revision), neutral prompt, blinded three-class review | 50-item stratified human sample; kappa reported |
 | 0.4 | **Speech-in instrument.** LibriSpeech test-clean, ≥ 500 utterances, through the app's realtime client | Paired-difference 95% interval half-width ≤ 1 WER point, confirmed on a pilot |
-| 0.5 | **Speech-out instrument.** Independent ASR of generated replies vs. the model's own text; add a no-reference quality predictor (UTMOS or DNSMOS are candidates; check licence and CPU cost first) | Disagreement rate and quality score with intervals |
+| 0.5 | **Speech-out instrument.** Independent ASR of generated replies vs. the model's own text; add a no-reference quality predictor (UTMOS or DNSMOS are candidates; check licence and CPU cost first). Also score a LiquidCodec round trip of the same reference speech as the codec ceiling | Disagreement rate and quality score with intervals, beside the codec ceiling |
 | 0.6 | **Timing instrument.** 30-turn realtime soak crossing the 8-turn rollover; logs first sound, real-time factor, temperature, clock | One baseline soak archived |
 | 0.7 | **VRAM budget.** Split the ~3.7 GB peak into model, projector, KV cache, CUDA context, browser, desktop; one run with `MMOFFLOAD=0` | A table of what is and is not reducible |
 | 0.8 | **Retire mocks.** `--allow-mock` / `--allow-offline-fallback` gates; acoustic dimension wired to 0.5 and 0.6 | No reported number comes from a mock or synthetic waveform |
@@ -298,10 +318,12 @@ post-quantization KL, with the control marked) and a plain answer to RQ1 and RQ2
    target laptop. Private recordings stay untracked.
 2. **Baseline.** Score the shipped policy on that set. Reference from the ledger:
    3/4 acknowledgments cancelled at full gain, 0/4 commands caught at half gain.
-3. **Candidate.** A classifier under 100 KB on frozen audio-encoder frames plus
-   `ReferenceEchoFilter` coherence features.
-4. **Cost.** Measure encoder CPU time per 200 ms window; the "under 5 ms" target
-   covered only the classifier head.
+3. **Candidates.** A classifier under 100 KB on frozen features plus
+   `ReferenceEchoFilter` coherence features. Compare two feature sources: the
+   Conformer audio encoder, and the smaller causal LiquidCodec encoder (80 ms
+   frames).
+4. **Cost.** Measure each encoder's CPU time per 200 ms window on the target
+   laptop; the "under 5 ms" target covered only the classifier head.
 5. **Acceptance.** A small private real-device set, speaker and headphones.
 
 **Kill:** the candidate must beat the shipped policy on both error types on

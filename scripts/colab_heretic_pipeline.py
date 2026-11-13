@@ -29,11 +29,19 @@ LFM3_TENSOR_CLASS_RULES: tuple[tuple[str, str], ...] = (
 )
 
 
+# The LiquidCodec audio tokenizer lives in a separate file, audio_tokenizer/*.safetensors.
+# Its tensors are hashed under this prefix so they can be compared with the main checkpoint.
+CODEC_DIR_NAME = "audio_tokenizer"
+CODEC_TENSOR_PREFIX = CODEC_DIR_NAME + "/"
+
+
 def classify_lfm3_tensor_name(name: str) -> str:
     """Classifies an LFM3-Omni-2B tensor name into its architectural component.
 
     Returns "unknown" for any name that matches no rule.
     """
+    if name.startswith(CODEC_TENSOR_PREFIX):
+        return "audio_codec"
     for prefix, tensor_class in LFM3_TENSOR_CLASS_RULES:
         if name == prefix or name.startswith(prefix + "."):
             return tensor_class
@@ -89,16 +97,58 @@ def load_checkpoint_tensor_hashes(source: dict[str, str] | str | Path) -> dict[s
     raise ValueError(f"Unable to load tensor hashes from: {source}")
 
 
+def _load_codec_tensor_hashes(checkpoint_dir: Path) -> dict[str, str] | None:
+    """Hashes every tensor in checkpoint_dir/audio_tokenizer/*.safetensors, keyed with CODEC_TENSOR_PREFIX.
+
+    Returns None when the directory has no codec file.
+    """
+    codec_files = sorted((checkpoint_dir / CODEC_DIR_NAME).glob("*.safetensors"))
+    if not codec_files:
+        return None
+    from safetensors import safe_open
+
+    hashes: dict[str, str] = {}
+    for sf in codec_files:
+        try:
+            with safe_open(sf, framework="pt", device="cpu") as f:
+                for k in f.keys():
+                    hashes[CODEC_TENSOR_PREFIX + k] = _hash_tensor(f.get_tensor(k))
+        except Exception as exc:
+            raise RuntimeError(f"Unable to read safetensors file {sf}: {exc}") from exc
+    return hashes
+
+
+def _is_dir_input(source: object) -> bool:
+    return isinstance(source, (str, Path)) and Path(source).is_dir()
+
+
 def verify_multimodal_tensor_integrity(base: dict[str, str] | str | Path, modified: dict[str, str] | str | Path) -> dict:
     """Compares base vs modified checkpoint tensor hashes to ensure multimodal integrity.
 
     The gate passes only if the tensor names match, at least one tensor changed, and every
     changed tensor is classified as "language_backbone".
+
+    When both inputs are directories, the LiquidCodec file audio_tokenizer/*.safetensors is also
+    audited. Any codec tensor that changed, or a codec present on one side only, is a
+    non-backbone change and fails the gate. codec_checked is true when both sides have a codec file.
     """
     base_hashes = load_checkpoint_tensor_hashes(base)
     modified_hashes = load_checkpoint_tensor_hashes(modified)
+    codec_checked = False
+    if _is_dir_input(base) and _is_dir_input(modified):
+        codec_base = _load_codec_tensor_hashes(Path(base))
+        codec_modified = _load_codec_tensor_hashes(Path(modified))
+        if codec_base is not None:
+            base_hashes = {**base_hashes, **codec_base}
+        if codec_modified is not None:
+            modified_hashes = {**modified_hashes, **codec_modified}
+        codec_checked = codec_base is not None and codec_modified is not None
     same_tensor_keys = set(base_hashes.keys()) == set(modified_hashes.keys())
-    changed_tensors = sorted(k for k in base_hashes if base_hashes.get(k) != modified_hashes.get(k))
+    changed_tensors = sorted(
+        {k for k in base_hashes if base_hashes.get(k) != modified_hashes.get(k)}
+        # A codec tensor present only on the modified side must also count as changed.
+        | {k for k in modified_hashes if k.startswith(CODEC_TENSOR_PREFIX) and k not in base_hashes}
+    )
     non_backbone_changed = [
         {"name": k, "class": classify_lfm3_tensor_name(k)}
         for k in changed_tensors
@@ -114,6 +164,7 @@ def verify_multimodal_tensor_integrity(base: dict[str, str] | str | Path, modifi
         "changed_tensors": changed_tensors,
         "non_backbone_changed_count": len(non_backbone_changed),
         "non_backbone_changed": non_backbone_changed,
+        "codec_checked": codec_checked,
     }
 
 

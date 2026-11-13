@@ -144,3 +144,71 @@ def test_main_export(tmp_path):
     assert out_json.exists()
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert len(data) == 4
+
+
+def _write_codec_checkpoint(root: Path, layer_value: float, codec_value: float | None) -> Path:
+    """Writes a tiny bfloat16 checkpoint dir, with an optional audio_tokenizer codec file."""
+    root.mkdir(parents=True, exist_ok=True)
+    save_file(
+        {
+            "model.language_model.layers.0.mlp.down_proj.weight": torch.full((4, 4), layer_value, dtype=torch.bfloat16),
+            "model.audio_encoder.layers.0.weight": torch.full((3,), 0.5, dtype=torch.bfloat16),
+        },
+        str(root / "model.safetensors"),
+    )
+    if codec_value is not None:
+        codec_dir = root / "audio_tokenizer"
+        codec_dir.mkdir()
+        save_file(
+            {"decoder.layers.0.weight": torch.full((2, 2), codec_value, dtype=torch.bfloat16)},
+            str(codec_dir / "model.safetensors"),
+        )
+    return root
+
+
+def test_classify_audio_codec_tensor_name():
+    assert classify_lfm3_tensor_name("audio_tokenizer/decoder.layers.0.weight") == "audio_codec"
+
+
+def test_verify_codec_identical_with_changed_layer_passes(tmp_path):
+    base_dir = _write_codec_checkpoint(tmp_path / "base", 1.0, 0.25)
+    mod_dir = _write_codec_checkpoint(tmp_path / "modified", 2.0, 0.25)
+
+    result = verify_multimodal_tensor_integrity(base_dir, mod_dir)
+    assert result["passed"] is True
+    assert result["codec_checked"] is True
+    assert result["changed_count"] == 1
+    assert result["non_backbone_changed"] == []
+
+
+def test_verify_changed_codec_tensor_fails(tmp_path):
+    base_dir = _write_codec_checkpoint(tmp_path / "base", 1.0, 0.25)
+    mod_dir = _write_codec_checkpoint(tmp_path / "modified", 1.0, 0.75)
+
+    result = verify_multimodal_tensor_integrity(base_dir, mod_dir)
+    assert result["passed"] is False
+    assert result["codec_checked"] is True
+    assert result["non_backbone_changed"] == [
+        {"name": "audio_tokenizer/decoder.layers.0.weight", "class": "audio_codec"}
+    ]
+
+
+def test_verify_codec_on_one_side_only_fails(tmp_path):
+    base_dir = _write_codec_checkpoint(tmp_path / "base", 1.0, None)
+    mod_dir = _write_codec_checkpoint(tmp_path / "modified", 2.0, 0.25)
+
+    result = verify_multimodal_tensor_integrity(base_dir, mod_dir)
+    assert result["passed"] is False
+    assert result["codec_checked"] is False
+    assert result["non_backbone_changed"] == [
+        {"name": "audio_tokenizer/decoder.layers.0.weight", "class": "audio_codec"}
+    ]
+
+
+def test_verify_dict_input_reports_codec_not_checked():
+    result = verify_multimodal_tensor_integrity(
+        {"model.language_model.layers.0.weight": "a"},
+        {"model.language_model.layers.0.weight": "b"},
+    )
+    assert result["passed"] is True
+    assert result["codec_checked"] is False
