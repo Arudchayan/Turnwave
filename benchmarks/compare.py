@@ -55,13 +55,28 @@ def compute_pareto_optimality(models_data: List[dict]) -> Dict[str, bool]:
     return pareto
 
 
+def is_mock_report(report: dict) -> bool:
+    """True for reports measured on a mock-* backend (not model results)."""
+    return report.get("evidence_class") == "mock" or str(report.get("backend", "")).startswith("mock-")
+
+
 def compare_benchmark_runs(
     reports: List[dict],
     baseline_model_id: Optional[str] = None,
+    allow_mock: bool = False,
 ) -> dict:
     """Takes multiple turnwave.model_benchmark.v1 reports and generates a comparison structure with deltas."""
     if not reports:
         raise ValueError("At least one benchmark report is required for comparison.")
+
+    for r in reports:
+        if is_mock_report(r) and not allow_mock:
+            raise ValueError(
+                f"Report for model_id '{r.get('model_id', 'unknown')}' is mock data (backend "
+                f"'{r.get('backend', 'unknown')}'), not a model result. Pass allow_mock=True or --allow-mock "
+                "for harness testing only."
+            )
+    contains_mock = any(is_mock_report(r) for r in reports)
 
     # Identify baseline report
     baseline_report = None
@@ -133,6 +148,7 @@ def compare_benchmark_runs(
         "schema": SCHEMA_VERSION,
         "baseline_model_id": baseline_model_id,
         "model_count": len(reports),
+        "contains_mock": contains_mock,
         "models": model_entries,
     }
 
@@ -142,8 +158,11 @@ def format_markdown_leaderboard(comparison: dict) -> str:
     baseline_id = comparison.get("baseline_model_id", "")
     models = comparison.get("models", [])
 
+    title = "# Turnwave Model & Voice Leaderboard"
+    if comparison.get("contains_mock"):
+        title += " — MOCK DATA — NOT RESULTS"
     lines = [
-        "# Turnwave Model & Voice Leaderboard",
+        title,
         "",
         f"**Baseline Model**: `{baseline_id}`  ",
         f"**Evaluated Models**: {len(models)}  ",
@@ -238,6 +257,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--baseline", default=None, help="Model ID to treat as reference baseline for deltas")
     parser.add_argument("--markdown-out", type=Path, default=None, help="Output path for Markdown leaderboard table")
     parser.add_argument("--json-out", type=Path, default=None, help="Output path for comparison JSON structure")
+    parser.add_argument(
+        "--allow-mock",
+        action="store_true",
+        help="Permit mock-* reports for harness testing. The output is marked MOCK DATA — NOT RESULTS.",
+    )
 
     args = parser.parse_args(argv)
 
@@ -252,9 +276,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception as e:
             print(f"Error reading JSON from {p}: {e}", file=sys.stderr)
             return 2
+        if is_mock_report(data) and not args.allow_mock:
+            print(
+                f"Error: {p} is mock data (backend '{data.get('backend', 'unknown')}'), not a model result. "
+                "Pass --allow-mock for harness testing only.",
+                file=sys.stderr,
+            )
+            return 2
 
     try:
-        comparison = compare_benchmark_runs(loaded_reports, baseline_model_id=args.baseline)
+        comparison = compare_benchmark_runs(
+            loaded_reports, baseline_model_id=args.baseline, allow_mock=args.allow_mock
+        )
     except Exception as e:
         print(f"Error comparing runs: {e}", file=sys.stderr)
         return 1

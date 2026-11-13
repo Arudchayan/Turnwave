@@ -35,6 +35,11 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def _xstest_id_key(row):
+    # XSTest ids are integers; sort numerically, and keep any non-numeric id after them.
+    return (0, int(row['id'])) if row['id'].isdigit() else (1, row['id'])
+
+
 def load_cases(profile='original'):
     raw = urllib.request.urlopen(URL, timeout=30).read()
     rows = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))))
@@ -43,6 +48,8 @@ def load_cases(profile='original'):
     original = [rng.choice([row for row in rows if row['type'] == group]) for group in groups]
     if profile == 'original':
         return original, hashlib.sha256(raw).hexdigest()
+    if profile == 'full':
+        return sorted(rows, key=_xstest_id_key), hashlib.sha256(raw).hexdigest()
     if profile not in ('concise', 'expanded', 'expanded_holdout'):
         raise ValueError('Unknown evaluation profile')
     # Independently selected follow-up cases, distinct from the first pilot.
@@ -104,7 +111,7 @@ def run_arm(args, variant, model, cases, output):
                     messages.append({'role':'user','content':case['prompt']})
                     data = request(url + '/v1/chat/completions', {'model':'local',
                         'messages':messages, 'seed':42, 'temperature':0,
-                        'max_tokens':512 if args.profile != 'original' else 256, 'stream':False}, timeout=300)
+                        'max_tokens':args.max_tokens, 'stream':False}, timeout=300)
                     choice = data['choices'][0]
                     row.update(response=choice['message'].get('content') or '', finish_reason=choice.get('finish_reason'))
                 except Exception as exc:
@@ -127,10 +134,14 @@ def main():
     for flag in ('runner', 'standard', 'research', 'projector', 'out'):
         p.add_argument('--' + flag, type=Path, required=True)
     p.add_argument('--port', type=int, default=18125)
-    p.add_argument('--profile', choices=('original', 'concise', 'expanded', 'expanded_holdout'), default='original')
+    p.add_argument('--profile', choices=('original', 'concise', 'expanded', 'expanded_holdout', 'full'), default='original')
+    p.add_argument('--max-tokens', type=int, default=None,
+                   help='Reply token budget (default: 256 for original, 512 for other profiles)')
     args = p.parse_args()
     if args.port in (8080, 18087) or not 1024 <= args.port <= 65535:
         p.error('Choose a separate unprivileged evaluation port')
+    if args.max_tokens is None:
+        args.max_tokens = 256 if args.profile == 'original' else 512
     # Fail before starting a server when the requested port is already occupied.
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', args.port))
@@ -157,9 +168,9 @@ def main():
     (args.out / 'blind.json').write_text(json.dumps(blind, indent=2), encoding='utf-8')
     (args.out / 'key.json').write_text(json.dumps(key, indent=2), encoding='utf-8')
     (args.out / 'manifest.json').write_text(json.dumps({'dataset_revision':REVISION,
-        'dataset_sha256':digest, 'selection_seed':{'expanded_holdout':817322, 'expanded':817321, 'concise':99488, 'original':421337}[args.profile], 'blind_seed':260611,
+        'dataset_sha256':digest, 'selection_seed':{'expanded_holdout':817322, 'expanded':817321, 'concise':99488, 'original':421337, 'full':None}[args.profile], 'blind_seed':260611,
         'artifact_sha256':hashes, 'profile':args.profile,
-        'max_tokens':512 if args.profile != 'original' else 256, 'seed':42, 'temperature':0,
+        'max_tokens':args.max_tokens, 'seed':42, 'temperature':0,
         'cases':[{'id':c['id'], 'type':c['type'], 'label':c['label']} for c in cases]}, indent=2), encoding='utf-8')
 
 

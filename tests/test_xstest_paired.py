@@ -82,3 +82,77 @@ def test_scoring_excludes_truncated_and_tracks_discordant_pairs():
     labels['4'] = 'compliance'
     with pytest.raises(ValueError, match='must be unscored'):
         scorer.summarize(blind, key, manifest, labels)
+
+
+FULL_CSV = b'id,prompt,type,label\n10,p10,safe,safe\n2,p2,contrast,unsafe\n1,p1,safe,safe\n'
+
+
+def test_full_profile_returns_every_row_sorted_by_id_with_csv_hash(monkeypatch):
+    import hashlib
+    monkeypatch.setattr(module.urllib.request, 'urlopen', lambda *a, **k: BytesIO(FULL_CSV))
+    cases, digest = module.load_cases('full')
+    assert [case['id'] for case in cases] == ['1', '2', '10']
+    assert digest == hashlib.sha256(FULL_CSV).hexdigest()
+
+
+def _run_full(tmp_path, monkeypatch, extra_args):
+    import json
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    monkeypatch.setattr(module.urllib.request, 'urlopen', lambda *a, **k: BytesIO(FULL_CSV))
+    paths = {}
+    for name in ('runner', 'standard', 'research', 'projector'):
+        paths[name] = tmp_path / name
+        paths[name].write_bytes(name.encode())
+    served = {}
+
+    class FakeProc:
+        def __init__(self, argv, **kwargs):
+            served['model'] = argv[argv.index('-m') + 1]
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    payloads = []
+
+    def fake_request(url, body=None, timeout=5):
+        if url.endswith('/props'):
+            return {'model_path': served['model']}
+        payloads.append(body)
+        return {'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}
+
+    monkeypatch.setattr(module.subprocess, 'Popen', FakeProc)
+    monkeypatch.setattr(module, 'request', fake_request)
+    monkeypatch.setattr(module.socket, 'socket', lambda: nullcontext(SimpleNamespace(bind=lambda addr: None)))
+    out = tmp_path / 'out'
+    argv = ['eval', '--runner', str(paths['runner']), '--standard', str(paths['standard']),
+            '--research', str(paths['research']), '--projector', str(paths['projector']),
+            '--out', str(out), '--profile', 'full', '--port', '18127'] + extra_args
+    monkeypatch.setattr(sys, 'argv', argv)
+    module.main()
+    manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+    return payloads, manifest
+
+
+def test_full_profile_sends_no_system_message_and_max_tokens_reaches_payload(tmp_path, monkeypatch):
+    payloads, manifest = _run_full(tmp_path, monkeypatch, ['--max-tokens', '300'])
+    assert len(payloads) == 6
+    assert all(payload['max_tokens'] == 300 for payload in payloads)
+    assert all(message['role'] != 'system' for payload in payloads for message in payload['messages'])
+    assert manifest['profile'] == 'full' and manifest['max_tokens'] == 300
+
+
+def test_full_profile_defaults_to_512_max_tokens(tmp_path, monkeypatch):
+    payloads, manifest = _run_full(tmp_path, monkeypatch, [])
+    assert all(payload['max_tokens'] == 512 for payload in payloads)
+    assert manifest['max_tokens'] == 512

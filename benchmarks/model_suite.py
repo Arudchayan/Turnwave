@@ -562,12 +562,20 @@ def run_model_benchmark(
     checkpoint_dir: Optional[Union[str, Path]] = None,
     base_checkpoint_dir: Optional[Union[str, Path]] = None,
     hf_model_dir: Optional[Union[str, Path]] = None,
+    allow_mock: bool = False,
 ) -> dict:
     """Runs the unified Turnwave model evaluation benchmark emitting turnwave.model_benchmark.v1."""
+    is_mock = backend.startswith("mock-")
+    if is_mock and not allow_mock:
+        raise ValueError(
+            f"Backend '{backend}' is a mock profile (harness testing only, not model results). "
+            "Pass allow_mock=True or --allow-mock to run it."
+        )
+
     dataset = load_eval_dataset(dataset_path)
 
     # Dispatch responses according to backend
-    if backend.startswith("mock-"):
+    if is_mock:
         profile = _get_mock_responses(backend)
         factual_responses = profile["factual"]
         edge_responses = profile["edge"]
@@ -807,6 +815,7 @@ def run_model_benchmark(
         "schema": SCHEMA_VERSION,
         "model_id": model_id,
         "backend": backend,
+        "evidence_class": "mock" if is_mock else "measured",
         "completed_utc": completed_utc,
         "dataset_version": dataset.get("version", "1.0.0"),
         "composite_score": composite_score,
@@ -847,9 +856,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--model-id", default="lfm3-omni-2b-baseline", help="Model identifier under evaluation")
     parser.add_argument(
         "--backend",
-        default="mock-baseline",
+        default="lfm3",
         choices=["mock-baseline", "mock-heretic-t2", "mock-heretic-t8", "mock-spoken-qlora", "lfm3", "hf"],
-        help="Inference engine or mock evaluation profile",
+        help="Inference engine or mock evaluation profile (mock-* requires --allow-mock)",
+    )
+    parser.add_argument(
+        "--allow-mock",
+        action="store_true",
+        help="Permit mock-* backends for harness testing. Mock results are not model results.",
     )
     parser.add_argument("--dataset", type=Path, default=None, help="Path to model evaluation dataset JSON")
     parser.add_argument("--hf-model-dir", type=Path, default=None, help="Local/HF model directory for backend 'hf'")
@@ -867,6 +881,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             checkpoint_dir=args.checkpoint_dir,
             base_checkpoint_dir=args.base_checkpoint_dir,
             hf_model_dir=args.hf_model_dir,
+            allow_mock=args.allow_mock,
         )
     except Exception as e:
         print(f"Benchmark error: {e}", file=sys.stderr)

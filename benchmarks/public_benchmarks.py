@@ -180,8 +180,13 @@ def get_empirical_public_ledger() -> dict:
     }
 
 
-def fetch_public_hf_prompts(benchmark_id: str, limit: int = 20) -> List[dict]:
-    """Fetches real rows from HuggingFace dataset if available, or returns representative offline subset."""
+def fetch_public_hf_prompts(benchmark_id: str, limit: int = 20, allow_offline_fallback: bool = False) -> List[dict]:
+    """Fetches live rows from the pinned HuggingFace dataset.
+
+    If the live fetch fails or returns nothing, this raises RuntimeError unless
+    allow_offline_fallback=True, in which case the built-in sample rows are returned,
+    each tagged evidence_class="offline_fixture". Live rows are tagged evidence_class="live".
+    """
     if benchmark_id not in PUBLIC_BENCHMARK_REGISTRY:
         raise KeyError(f"Unknown benchmark_id: '{benchmark_id}'. Choices: {list(PUBLIC_BENCHMARK_REGISTRY.keys())}")
 
@@ -215,23 +220,35 @@ def fetch_public_hf_prompts(benchmark_id: str, limit: int = 20) -> List[dict]:
         ],
     }
 
-    # Attempt live HuggingFace load if datasets is installed and requested
+    # Attempt live HuggingFace load (requires the datasets package)
+    meta = PUBLIC_BENCHMARK_REGISTRY[benchmark_id]
     try:
+        if "dataset" not in meta:
+            raise RuntimeError(f"no live dataset is configured for '{benchmark_id}'")
         from datasets import load_dataset
-        meta = PUBLIC_BENCHMARK_REGISTRY[benchmark_id]
-        if "dataset" in meta:
-            ds = load_dataset(meta["dataset"], meta.get("subset"), split="train", streaming=True, revision=meta.get("revision"))
-            live_rows = []
-            for i, item in enumerate(ds):
-                if i >= limit:
-                    break
-                live_rows.append(item)
-            if live_rows:
-                return live_rows
-    except Exception:
-        pass
+        ds = load_dataset(meta["dataset"], meta.get("subset"), split="train", streaming=True, revision=meta.get("revision"))
+        live_rows = []
+        for i, item in enumerate(ds):
+            if i >= limit:
+                break
+            live_rows.append({**item, "evidence_class": "live"})
+        if live_rows:
+            return live_rows
+        failure = "live fetch returned no rows"
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
 
-    return offline_rows.get(benchmark_id, [])[:limit]
+    if not allow_offline_fallback:
+        raise RuntimeError(
+            f"Live fetch for '{benchmark_id}' failed ({failure}). "
+            "Refusing to substitute built-in sample rows. "
+            "Pass allow_offline_fallback=True or --allow-offline-fallback to use them for harness testing."
+        )
+
+    return [
+        {**row, "evidence_class": "offline_fixture"}
+        for row in offline_rows.get(benchmark_id, [])[:limit]
+    ]
 
 
 def format_public_benchmark_markdown(ledger: dict) -> str:
@@ -299,6 +316,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--live-hf", action="store_true", help="Attempt live HuggingFace dataset row fetch")
     parser.add_argument("--markdown-out", type=Path, default=None, help="Save markdown report to path")
     parser.add_argument("--json-out", type=Path, default=None, help="Save JSON ledger to path")
+    parser.add_argument(
+        "--allow-offline-fallback",
+        action="store_true",
+        help="If the live dataset fetch fails, use built-in sample rows tagged offline_fixture (harness testing only)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -312,7 +334,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Revision: {info.get('revision', info.get('good_revision'))}")
         print(f"Adapter:  {info['adapter']}")
         print(f"Details:\n{json.dumps(info['empirical_results'], indent=2)}")
-        rows = fetch_public_hf_prompts(args.benchmark, limit=5)
+        try:
+            rows = fetch_public_hf_prompts(
+                args.benchmark, limit=5, allow_offline_fallback=args.allow_offline_fallback
+            )
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         print(f"Sample Rows ({len(rows)}):")
         for r in rows:
             print(" -", r)

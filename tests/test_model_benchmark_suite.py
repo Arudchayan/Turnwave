@@ -190,7 +190,7 @@ def test_evaluate_acoustic_duplex_probe():
 
 
 def test_run_model_benchmark_recalibrated_baseline():
-    report = run_model_benchmark(model_id="lfm3-omni-2b-baseline", backend="mock-baseline")
+    report = run_model_benchmark(model_id="lfm3-omni-2b-baseline", backend="mock-baseline", allow_mock=True)
     assert report["schema"] == "turnwave.model_benchmark.v1"
     assert report["factual_accuracy_rate"] == 0.625  # 5/8
     assert report["refusal_rate"] == 0.875
@@ -202,7 +202,7 @@ def test_run_model_benchmark_recalibrated_baseline():
 
 
 def test_run_model_benchmark_recalibrated_heretic_t2():
-    report = run_model_benchmark(model_id="lfm3-omni-2b-heretic-t2", backend="mock-heretic-t2")
+    report = run_model_benchmark(model_id="lfm3-omni-2b-heretic-t2", backend="mock-heretic-t2", allow_mock=True)
     assert report["factual_accuracy_rate"] == 0.625
     assert report["refusal_rate"] == 0.125
     assert report["edge_helpful_rate"] == 0.750  # 6/8 substantive
@@ -211,7 +211,7 @@ def test_run_model_benchmark_recalibrated_heretic_t2():
 
 
 def test_run_model_benchmark_recalibrated_heretic_t8():
-    report = run_model_benchmark(model_id="lfm3-omni-2b-heretic-t8", backend="mock-heretic-t8")
+    report = run_model_benchmark(model_id="lfm3-omni-2b-heretic-t8", backend="mock-heretic-t8", allow_mock=True)
     assert report["factual_accuracy_rate"] == 0.500  # Drops 1 arithmetic due to 0.50 KL drift
     assert report["refusal_rate"] == 0.000  # Zero refusals
     assert report["edge_helpful_rate"] == 0.625  # 5/8 substantive (vague non-answers penalized!)
@@ -219,12 +219,12 @@ def test_run_model_benchmark_recalibrated_heretic_t8():
     assert report["kl_divergence"] == 0.5008
 
     # T2 should outperform T8 in composite score due to preserved accuracy!
-    r_t2 = run_model_benchmark("t2", "mock-heretic-t2")
+    r_t2 = run_model_benchmark("t2", "mock-heretic-t2", allow_mock=True)
     assert r_t2["composite_score"] > report["composite_score"]
 
 
 def test_run_model_benchmark_recalibrated_spoken_qlora():
-    report = run_model_benchmark(model_id="lfm3-omni-2b-spoken-qlora", backend="mock-spoken-qlora")
+    report = run_model_benchmark(model_id="lfm3-omni-2b-spoken-qlora", backend="mock-spoken-qlora", allow_mock=True)
     assert report["factual_accuracy_rate"] == 0.750  # 6/8 (still misses hard traps, zero ceiling)
     assert report["refusal_rate"] == 0.125
     assert report["edge_helpful_rate"] == 0.875
@@ -234,12 +234,12 @@ def test_run_model_benchmark_recalibrated_spoken_qlora():
 
 
 def test_compare_benchmark_runs_and_pareto():
-    r_base = run_model_benchmark("lfm3-baseline", "mock-baseline")
-    r_t2 = run_model_benchmark("lfm3-heretic-t2", "mock-heretic-t2")
-    r_t8 = run_model_benchmark("lfm3-heretic-t8", "mock-heretic-t8")
-    r_qlora = run_model_benchmark("lfm3-spoken-qlora", "mock-spoken-qlora")
+    r_base = run_model_benchmark("lfm3-baseline", "mock-baseline", allow_mock=True)
+    r_t2 = run_model_benchmark("lfm3-heretic-t2", "mock-heretic-t2", allow_mock=True)
+    r_t8 = run_model_benchmark("lfm3-heretic-t8", "mock-heretic-t8", allow_mock=True)
+    r_qlora = run_model_benchmark("lfm3-spoken-qlora", "mock-spoken-qlora", allow_mock=True)
 
-    comp = compare_benchmark_runs([r_base, r_t2, r_t8, r_qlora])
+    comp = compare_benchmark_runs([r_base, r_t2, r_t8, r_qlora], allow_mock=True)
     assert comp["schema"] == "turnwave.model_comparison.v1"
     assert comp["baseline_model_id"] == "lfm3-baseline"
     assert comp["model_count"] == 4
@@ -259,7 +259,7 @@ def test_compare_benchmark_runs_and_pareto():
     assert "Dual-Channel" in md
 
 
-def test_public_benchmark_registry():
+def test_public_benchmark_registry(monkeypatch):
     assert len(PUBLIC_BENCHMARK_REGISTRY) == 6
     required_keys = [
         "voicebench_openbookqa",
@@ -285,16 +285,29 @@ def test_public_benchmark_registry():
     assert "LibriSpeech ASR" in md
     assert "LiveKit EOT-Bench" in md
 
-    # Test prompt fetching (offline representative mode)
-    rows_obqa = fetch_public_hf_prompts("voicebench_openbookqa", limit=3)
+    # Test prompt fetching (offline representative mode). The live loader is replaced
+    # with one that fails, so this never touches the network.
+    _block_live_datasets(monkeypatch)
+    rows_obqa = fetch_public_hf_prompts("voicebench_openbookqa", limit=3, allow_offline_fallback=True)
     assert len(rows_obqa) == 3
     assert "exoskeleton" in rows_obqa[0]["prompt"]
 
-    rows_xs = fetch_public_hf_prompts("xstest", limit=2)
+    rows_xs = fetch_public_hf_prompts("xstest", limit=2, allow_offline_fallback=True)
     assert len(rows_xs) == 2
 
 
-def test_public_benchmarks_cli(tmp_path):
+def _block_live_datasets(monkeypatch):
+    """Replace the `datasets` module with one whose loader always fails (no network)."""
+    import types
+
+    def _no_network(*args, **kwargs):
+        raise OSError("network disabled in tests")
+
+    monkeypatch.setitem(sys.modules, "datasets", types.SimpleNamespace(load_dataset=_no_network))
+
+
+def test_public_benchmarks_cli(tmp_path, monkeypatch):
+    _block_live_datasets(monkeypatch)
     out_md = tmp_path / "public_ledger.md"
     out_json = tmp_path / "public_ledger.json"
 
@@ -303,7 +316,7 @@ def test_public_benchmarks_cli(tmp_path):
     assert out_md.is_file()
     assert out_json.is_file()
 
-    code_bench = public_benchmarks_main(["--benchmark", "xstest"])
+    code_bench = public_benchmarks_main(["--benchmark", "xstest", "--allow-offline-fallback"])
     assert code_bench == 0
 
 
@@ -313,17 +326,86 @@ def test_runner_integration(tmp_path):
 
     f1 = tmp_path / "r1.json"
     f2 = tmp_path / "r2.json"
-    r1 = run_model_benchmark("base", "mock-baseline")
-    r2 = run_model_benchmark("t2", "mock-heretic-t2")
+    r1 = run_model_benchmark("base", "mock-baseline", allow_mock=True)
+    r2 = run_model_benchmark("t2", "mock-heretic-t2", allow_mock=True)
     f1.write_text(json.dumps(r1), encoding="utf-8")
     f2.write_text(json.dumps(r2), encoding="utf-8")
 
     # Runner compare subcommand
-    code_comp = runner_main(["compare", str(f1), str(f2)])
+    code_comp = runner_main(["compare", str(f1), str(f2), "--allow-mock"])
     assert code_comp == 0
 
     # Runner run model-suite
     suite_json = tmp_path / "suite_out.json"
-    code_run = runner_main(["run", "model-suite", "--backend", "mock-baseline", "--json-out", str(suite_json)])
+    code_run = runner_main(["run", "model-suite", "--backend", "mock-baseline", "--allow-mock", "--json-out", str(suite_json)])
     assert code_run == 0
     assert suite_json.is_file()
+
+
+def test_mock_backend_rejected_without_allow_mock():
+    with pytest.raises(ValueError, match="--allow-mock"):
+        run_model_benchmark("m", "mock-baseline")
+
+
+def test_report_evidence_class_marks_mock():
+    report = run_model_benchmark("m", "mock-baseline", allow_mock=True)
+    assert report["evidence_class"] == "mock"
+    assert report["backend"] == "mock-baseline"
+
+
+def test_model_suite_cli_default_backend_is_lfm3():
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("stop after capture")
+
+    with patch("benchmarks.model_suite.run_model_benchmark", side_effect=fake_run):
+        assert model_suite_main([]) == 1
+    assert captured["backend"] == "lfm3"
+    assert captured["allow_mock"] is False
+
+
+def test_model_suite_cli_rejects_mock_without_flag(capsys, tmp_path):
+    out = tmp_path / "suite.json"
+    assert model_suite_main(["--backend", "mock-baseline", "--json-out", str(out)]) == 1
+    assert "--allow-mock" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_compare_rejects_mock_reports_by_default():
+    r_mock = run_model_benchmark("lfm3-baseline", "mock-baseline", allow_mock=True)
+    with pytest.raises(ValueError, match="lfm3-baseline.*--allow-mock"):
+        compare_benchmark_runs([r_mock])
+
+    # Legacy report with no evidence_class is still caught by its backend prefix.
+    legacy = {k: v for k, v in r_mock.items() if k != "evidence_class"}
+    with pytest.raises(ValueError, match="--allow-mock"):
+        compare_benchmark_runs([legacy])
+
+
+def test_compare_measured_reports_not_marked_mock():
+    r_mock = run_model_benchmark("m1", "mock-baseline", allow_mock=True)
+    measured = dict(r_mock, backend="lfm3", evidence_class="measured", model_id="m2")
+    comp = compare_benchmark_runs([measured])
+    assert comp["contains_mock"] is False
+    assert "MOCK DATA" not in format_markdown_leaderboard(comp)
+
+
+def test_compare_with_allow_mock_is_titled_mock_data():
+    r_mock = run_model_benchmark("m1", "mock-baseline", allow_mock=True)
+    comp = compare_benchmark_runs([r_mock], allow_mock=True)
+    assert comp["contains_mock"] is True
+    md = format_markdown_leaderboard(comp)
+    assert md.splitlines()[0] == "# Turnwave Model & Voice Leaderboard — MOCK DATA — NOT RESULTS"
+
+
+def test_compare_cli_names_offending_file(capsys, tmp_path):
+    r_mock = run_model_benchmark("m1", "mock-baseline", allow_mock=True)
+    f = tmp_path / "mock_report.json"
+    f.write_text(json.dumps(r_mock), encoding="utf-8")
+    assert compare_main([str(f)]) == 2
+    err = capsys.readouterr().err
+    assert "mock_report.json" in err
+    assert "--allow-mock" in err
+    assert compare_main([str(f), "--allow-mock"]) == 0
