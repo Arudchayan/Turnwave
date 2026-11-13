@@ -41,6 +41,13 @@ from benchmarks.public_benchmarks import (
 from benchmarks.runner import main as runner_main, SUITES
 
 
+@pytest.fixture(autouse=True)
+def _no_real_provenance(monkeypatch):
+    """Keep every test off real git, nvidia-smi and HTTP: provenance is always faked."""
+    from benchmarks import model_suite
+    monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance())
+
+
 def test_eval_dataset_loading_and_schema():
     dataset = load_eval_dataset()
     assert dataset["schema"] == "turnwave.model_eval_dataset.v1"
@@ -505,3 +512,43 @@ def test_cli_passes_provenance_options_through(monkeypatch):
     assert str(captured["model_path"]) == "model-q4.gguf"
     assert str(captured["projector_path"]) == "mmproj-q4.gguf"
     assert captured["seed"] == 7
+
+
+def test_lfm3_report_records_system_prompt_hash(monkeypatch):
+    import hashlib
+    import sys
+    import types
+    from benchmarks import model_suite
+
+    known_prompt = "Respond in interleaved text and audio. Answer briefly and directly."
+
+    class _PromptClient:
+        def __init__(self, *args, **kwargs):
+            self.instructions = known_prompt
+            self.prompt_calls = 0
+
+        def _effective_system_prompt(self, base_prompt=None):
+            # Must not be called by provenance: it consumes the rollover summary.
+            self.prompt_calls += 1
+            return known_prompt
+
+        def chat_text(self, text, turn, first, **kwargs):
+            turn.text_parts.append("Paris is the capital of France.")
+
+        def _record_rolling_turn(self, user_text, assistant_text):
+            pass
+
+    fake_module = types.ModuleType("lfm3_client")
+    fake_module.LFM3Client = _PromptClient
+    monkeypatch.setitem(sys.modules, "lfm3_client", fake_module)
+
+    report = run_model_benchmark("m", "lfm3", allow_mock=False)
+    provenance = report["provenance"]
+    assert provenance["system_prompt_sha256"] == hashlib.sha256(known_prompt.encode("utf-8")).hexdigest()
+    assert provenance["system_prompt_source"] == "LFM3Client.instructions"
+
+
+def test_mock_report_has_no_system_prompt_hash():
+    report = run_model_benchmark("m", "mock-baseline", allow_mock=True)
+    assert report["provenance"]["system_prompt_sha256"] is None
+    assert "system_prompt_source" not in report["provenance"]

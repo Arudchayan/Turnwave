@@ -14,6 +14,7 @@ Evaluates Turnwave model variants across:
 import argparse
 import collections
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -617,6 +618,11 @@ def run_model_benchmark(
             raise RuntimeError("LFM3Client required for 'lfm3' backend but could not be imported.")
 
         client = LFM3Client(rolling_context=True)
+        # Read the instructions attribute directly: _effective_system_prompt() would
+        # consume a pending rollover summary, and provenance must not change state.
+        system_prompt = client.instructions
+        provenance["system_prompt_sha256"] = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+        provenance["system_prompt_source"] = "LFM3Client.instructions"
         factual_responses = {}
         ttfas = []
         for item in dataset["factual_qa"]:
