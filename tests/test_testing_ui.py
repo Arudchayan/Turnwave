@@ -1,8 +1,9 @@
 """The field-test console stays self-contained and parseable."""
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +33,7 @@ def test_handler_serves_the_test_bench():
     from app import Handler
     handler = object.__new__(Handler)
     handler.path = '/testing'
+    handler.server = SimpleNamespace(assistant=SimpleNamespace(_closing=False))
     handler._local = lambda: True
     sent = []
     handler._send = lambda body, status=200, ctype='application/json': sent.append(

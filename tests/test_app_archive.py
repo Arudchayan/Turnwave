@@ -197,7 +197,65 @@ def test_desired_mute_api_is_idempotent_and_validates_boolean(tmp_path):
         server.shutdown();server.server_close();worker.join(1);a.close()
 
 
-def test_muting_a_processing_onset_does_not_interrupt_current_reply(tmp_path):
+def test_archive_accepts_jarvis_double_request_and_retry_then_seal(tmp_path, monkeypatch):
+    session = SessionArchive(tmp_path / 'session')
+    turn = session.begin_turn('jarvis-1', b'RIFF input', True)
+    first = {'protocol': 'jarvis-tool', 'tool': 'get_time',
+             'text': 'What time is it?'}
+    second = {'model': '', 'messages': [{'role': 'user', 'content': 'speak'}],
+              'stream': True, 'modalities': ['audio']}
+    session.record_request('jarvis-1', first)
+    fired = False
+    original = turn._replace_json
+
+    def flaky(name, value):
+        nonlocal fired
+        if name == 'requests.json' and not fired:
+            fired = True
+            raise OSError('transient disk failure')
+        return original(name, value)
+
+    monkeypatch.setattr(turn, '_replace_json', flaky)
+    with pytest.raises(OSError, match='transient disk failure'):
+        session.record_request('jarvis-1', second)
+    assert session.retry('jarvis-1', 'record_request', second, append=True) is None
+    assert fired and turn.requests() == [first, second]
+    turn.finish_generation(SimpleNamespace(
+        text='', error=None, finish_reason='stop', cancel=threading.Event(),
+        t_req=0.0, ttft=None, first_event=None, queue_s=0.0, headers_s=None,
+        audio_frames=0, audio_samples=0))
+    turn.finish_playback(0, False)
+    assert session.seal()['sealed']
+    assert session.sealed
+
+
+def test_archive_redacts_request_userinfo_and_secrets(tmp_path):
+    session = SessionArchive(tmp_path / 'session')
+    turn = session.begin_turn('provenance', b'', False)
+    payload = {
+        'transport': 'realtime',
+        'url': 'ws://alice:s3cret@127.0.0.1:8080/v1/realtime',
+        'headers': {'Authorization': 'Bearer super-secret', 'X-Test': 'ok'},
+        'nested': [{'endpoint': 'https://user:pass@example.test/api'}],
+    }
+    turn.record_request(payload)
+    saved = json.loads((turn.folder / 'request.json').read_text(encoding='utf-8'))
+    assert saved['url'] == 'ws://127.0.0.1:8080/v1/realtime'
+    assert saved['headers']['Authorization'] == '[redacted]'
+    assert saved['headers']['X-Test'] == 'ok'
+    assert saved['nested'] == [{'endpoint': 'https://example.test/api'}]
+    raw = (turn.folder / 'request.json').read_text(encoding='utf-8')
+    assert 's3cret' not in raw and 'alice' not in raw
+    assert 'user:pass@' not in raw and 'super-secret' not in raw
+    # The same payload is an idempotent re-record, not a duplicate.
+    turn.record_request(payload)
+    assert len(turn.requests()) == 1
+
+
+def test_muting_a_processing_onset_does_not_interrupt_current_reply(tmp_path, monkeypatch):
+    # This scenario needs the explicit full-duplex experiment: the default
+    # half-duplex capture loop intentionally discards mic blocks during playback.
+    monkeypatch.setenv('LOCALVOICE_DUPLEX', 'full')
     entered=threading.Event();release=threading.Event();processed=threading.Event()
     class OnsetFront(FakeFront):
         def update(self,audio):
