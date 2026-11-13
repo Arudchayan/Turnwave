@@ -28,6 +28,7 @@ transcript*.csv
 transcript*.srt
 transcript*.vtt
 /AGENTS.md
+/tasks/
 /.ignore
 /.desloppify/
 /scorecard.png
