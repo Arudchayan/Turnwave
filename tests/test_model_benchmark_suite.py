@@ -409,3 +409,99 @@ def test_compare_cli_names_offending_file(capsys, tmp_path):
     assert "mock_report.json" in err
     assert "--allow-mock" in err
     assert compare_main([str(f), "--allow-mock"]) == 0
+
+
+def _fake_provenance(server_model_path=None):
+    def fake(**kwargs):
+        fake.kwargs = kwargs
+        return {
+            "git_commit": None,
+            "git_dirty": None,
+            "model_sha256": None,
+            "projector_sha256": None,
+            "dataset_sha256": None,
+            "seed": kwargs.get("seed"),
+            "hardware": None,
+            "server_props": None,
+            "server_model_path": server_model_path,
+            "system_prompt_sha256": None,
+        }
+
+    fake.kwargs = None
+    return fake
+
+
+def test_report_carries_provenance_block(monkeypatch):
+    from benchmarks import model_suite
+    fake = _fake_provenance()
+    monkeypatch.setattr(model_suite, "collect_provenance", fake)
+    report = run_model_benchmark("m", "mock-baseline", allow_mock=True, seed=7)
+    assert report["provenance"]["seed"] == 7
+    assert set(report["provenance"]) >= {"git_commit", "model_sha256", "server_model_path"}
+    assert fake.kwargs["seed"] == 7
+
+
+def test_provenance_dataset_path_is_dataset_actually_used(monkeypatch, tmp_path):
+    from benchmarks import model_suite
+    fake = _fake_provenance()
+    monkeypatch.setattr(model_suite, "collect_provenance", fake)
+    run_model_benchmark("m", "mock-baseline", allow_mock=True)
+    assert Path(fake.kwargs["dataset_path"]) == model_suite.DEFAULT_DATASET_PATH
+
+    custom = tmp_path / "custom.json"
+    custom.write_text((model_suite.DEFAULT_DATASET_PATH).read_text(encoding="utf-8"), encoding="utf-8")
+    run_model_benchmark("m", "mock-baseline", dataset_path=custom, allow_mock=True)
+    assert Path(fake.kwargs["dataset_path"]) == custom
+
+
+def test_lfm3_model_path_mismatch_fails_before_eval(monkeypatch, tmp_path):
+    from benchmarks import model_suite
+    monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance("E:\\models\\server-q4.gguf"))
+    local = tmp_path / "local-q4.gguf"
+    with pytest.raises(ValueError) as excinfo:
+        run_model_benchmark("m", "lfm3", model_path=local)
+    msg = str(excinfo.value)
+    assert "local-q4.gguf" in msg
+    assert "E:\\models\\server-q4.gguf" in msg
+
+
+def test_lfm3_model_path_match_reaches_evaluation(monkeypatch, tmp_path):
+    import sys
+    import types
+    from benchmarks import model_suite
+
+    class _Stop(RuntimeError):
+        pass
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            raise _Stop("reached-eval")
+
+    fake_module = types.ModuleType("lfm3_client")
+    fake_module.LFM3Client = _FakeClient
+    monkeypatch.setitem(sys.modules, "lfm3_client", fake_module)
+    monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance("E:\\models\\same-q4.gguf"))
+    # Same file name, different directory: the check compares names only.
+    local = tmp_path / "same-q4.gguf"
+    with pytest.raises(_Stop, match="reached-eval"):
+        run_model_benchmark("m", "lfm3", model_path=local)
+
+
+def test_cli_passes_provenance_options_through(monkeypatch):
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("stop after capture")
+
+    with patch("benchmarks.model_suite.run_model_benchmark", side_effect=fake_run):
+        assert model_suite_main([
+            "--server-url", "http://127.0.0.1:8090",
+            "--model-path", "model-q4.gguf",
+            "--projector-path", "mmproj-q4.gguf",
+            "--seed", "7",
+        ]) == 1
+    assert captured["server_url"] == "http://127.0.0.1:8090"
+    assert str(captured["model_path"]) == "model-q4.gguf"
+    assert str(captured["projector_path"]) == "mmproj-q4.gguf"
+    assert captured["seed"] == 7

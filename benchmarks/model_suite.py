@@ -34,6 +34,7 @@ if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
 from benchmarks.runner import normalize_dual_channel_metrics
+from benchmarks.provenance import collect_provenance
 
 try:
     from benchmarks.public_benchmarks import PUBLIC_BENCHMARK_REGISTRY
@@ -555,6 +556,11 @@ def _get_mock_responses(backend: str) -> dict:
     raise ValueError(f"Unknown mock backend profile: '{backend}'")
 
 
+def _file_name(path: Union[str, Path]) -> str:
+    """Final path component, accepting both Windows and POSIX separators."""
+    return re.split(r"[\\/]", str(path))[-1]
+
+
 def run_model_benchmark(
     model_id: str = "lfm3-omni-2b-baseline",
     backend: str = "mock-baseline",
@@ -563,6 +569,10 @@ def run_model_benchmark(
     base_checkpoint_dir: Optional[Union[str, Path]] = None,
     hf_model_dir: Optional[Union[str, Path]] = None,
     allow_mock: bool = False,
+    server_url: Optional[str] = None,
+    model_path: Optional[Union[str, Path]] = None,
+    projector_path: Optional[Union[str, Path]] = None,
+    seed: Optional[int] = None,
 ) -> dict:
     """Runs the unified Turnwave model evaluation benchmark emitting turnwave.model_benchmark.v1."""
     is_mock = backend.startswith("mock-")
@@ -572,7 +582,23 @@ def run_model_benchmark(
             "Pass allow_mock=True or --allow-mock to run it."
         )
 
-    dataset = load_eval_dataset(dataset_path)
+    dataset_file = Path(dataset_path) if dataset_path else DEFAULT_DATASET_PATH
+    dataset = load_eval_dataset(dataset_file)
+
+    provenance = collect_provenance(
+        server_url=server_url,
+        model_path=model_path,
+        projector_path=projector_path,
+        dataset_path=dataset_file,
+        seed=seed,
+    )
+    if backend == "lfm3" and model_path is not None:
+        server_model_path = provenance.get("server_model_path")
+        if server_model_path and _file_name(server_model_path) != _file_name(model_path):
+            raise ValueError(
+                f"--model-path '{model_path}' does not match the model the server reports "
+                f"('{server_model_path}'). Start the server with the intended GGUF or fix --model-path."
+            )
 
     # Dispatch responses according to backend
     if is_mock:
@@ -838,6 +864,7 @@ def run_model_benchmark(
         "latency": latency_info,
         "dual_channel": dual_channel,
         "tensor_integrity": tensor_integrity,
+        "provenance": provenance,
         "public_benchmark_anchors": list(PUBLIC_BENCHMARK_REGISTRY.keys()),
         "details": {
             "factual_qa": factual_details,
@@ -870,6 +897,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--checkpoint-dir", type=Path, default=None, help="Candidate checkpoint directory")
     parser.add_argument("--base-checkpoint-dir", type=Path, default=None, help="Base model checkpoint directory")
     parser.add_argument("--json-out", type=Path, default=None, help="Path to write benchmark report JSON")
+    parser.add_argument("--server-url", default=None, help="Running llama-server URL, used to read /props for provenance")
+    parser.add_argument("--model-path", type=Path, default=None, help="GGUF model file under test (hashed for provenance)")
+    parser.add_argument("--projector-path", type=Path, default=None, help="Multimodal projector file (hashed for provenance)")
+    parser.add_argument("--seed", type=int, default=None, help="Seed recorded in the provenance block")
 
     args = parser.parse_args(argv)
 
@@ -882,6 +913,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_checkpoint_dir=args.base_checkpoint_dir,
             hf_model_dir=args.hf_model_dir,
             allow_mock=args.allow_mock,
+            server_url=args.server_url,
+            model_path=args.model_path,
+            projector_path=args.projector_path,
+            seed=args.seed,
         )
     except Exception as e:
         print(f"Benchmark error: {e}", file=sys.stderr)
