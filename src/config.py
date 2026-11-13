@@ -125,7 +125,7 @@ class AudioConfig:
     thermal_soft_c: float = 80.0
     thermal_backoff_c: float = 85.0
     thermal_backoff_s: float = 2.0
-    start_muted: bool = False
+    start_muted: bool = True
     cover_phrase: bool = False
     cover_after_ms: int = 800
 
@@ -370,7 +370,7 @@ class TurnwaveConfig:
         min_capture_rms = max(0.0, _parse_float_safe(env.get("LOCALVOICE_MIN_CAPTURE_RMS"), 0.03))
         barge_confirm_ms = _parse_int(env.get("LOCALVOICE_BARGE_CONFIRM_MS"), prof_barge_confirm_ms, "LOCALVOICE_BARGE_CONFIRM_MS")
 
-        start_muted = _parse_bool(env.get("LOCALVOICE_START_MUTED"), False)
+        start_muted = _parse_bool(env.get("LOCALVOICE_START_MUTED"), True)
         cover_phrase = _parse_cover_phrase(env.get("LOCALVOICE_COVER_PHRASE"), False)
 
         cover_after_raw = env.get("LOCALVOICE_COVER_AFTER_MS")

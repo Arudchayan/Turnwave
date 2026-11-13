@@ -52,7 +52,7 @@ def test_bare_profile_defaults():
     assert cfg.audio.thermal_soft_c == 80.0
     assert cfg.audio.thermal_backoff_c == 85.0
     assert cfg.audio.thermal_backoff_s == 2.0
-    assert cfg.audio.start_muted is False
+    assert cfg.audio.start_muted is True
     assert cfg.audio.cover_phrase is False
     assert cfg.audio.cover_after_ms == 800
 
@@ -534,3 +534,19 @@ def test_assistant_profile_wiring(monkeypatch):
     finally:
         a2.close()
 
+
+
+@pytest.mark.parametrize("profile", ["bare", "product", "jarvis"])
+def test_start_muted_defaults_true_for_every_profile(profile):
+    cfg = TurnwaveConfig.from_env(environ={"LOCALVOICE_PROFILE": profile})
+    assert cfg.audio.start_muted is True
+
+
+def test_start_muted_zero_gives_false():
+    cfg = TurnwaveConfig.from_env(environ={"LOCALVOICE_START_MUTED": "0"})
+    assert cfg.audio.start_muted is False
+
+
+def test_start_muted_env_override_serialises_as_one_by_default():
+    cfg = TurnwaveConfig.from_env(environ={})
+    assert cfg.to_env_overrides()["LOCALVOICE_START_MUTED"] == "1"

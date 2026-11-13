@@ -244,8 +244,9 @@ def test_run_local_turn_thermal_token_scaling():
         received = []
         assistant._run_local_turn(job, turn, lambda audio: received.append(audio))
 
-        # Hot zone scales 128 (default client max_new_tokens fallback) by 0.5 -> 64
-        assert turn.max_tokens == 64
+        # Hot zone scales the fake client's chat_turn default of 512 (no max_output_tokens
+        # or max_new_tokens attributes) by 0.5 -> 256
+        assert turn.max_tokens == 256
 
         # Nominal snapshot: max_tokens should remain untouched if unset
         assistant._last_health_snapshot = {"temp_c": 65.0}

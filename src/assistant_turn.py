@@ -326,6 +326,24 @@ class AssistantTurnMixin:
                 return True
         return False
 
+    @staticmethod
+    def _client_default_max_tokens(client):
+        """The client's real default token budget (never a hard-coded guess)."""
+        for attr in ('max_output_tokens', 'max_new_tokens'):
+            value = getattr(client, attr, None)
+            if value:
+                return int(value)
+        chat_turn = getattr(client, 'chat_turn', None)
+        if callable(chat_turn):
+            try:
+                param = inspect.signature(chat_turn).parameters.get('max_tokens')
+            except (TypeError, ValueError):
+                param = None
+            if (param is not None and isinstance(param.default, int)
+                    and not isinstance(param.default, bool)):
+                return int(param.default)
+        return 512
+
     def _apply_thermal_token_cap(self, turn):
         if not hasattr(self, '_thermal_max_tokens'):
             return getattr(turn, 'max_tokens', None)
@@ -341,11 +359,7 @@ class AssistantTurnMixin:
             advice = {}
         if (advice.get('zone') in ('warm', 'hot', 'critical')
                 and float(advice.get('max_tokens_scale', 1.0) or 1.0) < 1.0):
-            client_cap = (
-                getattr(self.client, 'max_output_tokens', None)
-                or getattr(self.client, 'max_new_tokens', None)
-                or 128
-            )
+            client_cap = self._client_default_max_tokens(self.client)
             turn.max_tokens = self._thermal_max_tokens(int(client_cap))
         return getattr(turn, 'max_tokens', None)
 
