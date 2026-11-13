@@ -1,0 +1,7 @@
+# Optional CPU voice for JARVIS when launched directly with LOCALVOICE_TTS=kokoro.
+# kokoro-onnx is MIT; onnx is Apache-2.0; the Kokoro-82M model weights and
+# voices-v1.0.bin are Apache-2.0. Review the model card and voice terms.
+# Install kokoro-v1.0.onnx and voices-v1.0.bin separately.
+-r requirements.txt
+kokoro-onnx>=0.6,<1
+onnx>=1.16

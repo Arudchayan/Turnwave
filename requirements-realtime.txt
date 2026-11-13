@@ -1,3 +1,4 @@
-# Optional transport for LFM3-Audio-2B's llama.cpp /v1/realtime WebSocket.
+# llama.cpp /v1/realtime WebSocket transport (default LFM3 path and the
+# optional LFM3-Audio-2B realtime model).
 -r requirements.txt
 websocket-client>=1.9

@@ -1,0 +1,6 @@
+# Optional CPU voice for the JARVIS tool/ASR path (`-JarvisVoice`).
+# piper-tts is GPL-3.0-or-later; installing this file adds a GPL dependency.
+# Install the Piper voice model and its matching .onnx.json config separately;
+# voice assets can carry their own terms.
+-r requirements.txt
+piper-tts>=1.8,<2

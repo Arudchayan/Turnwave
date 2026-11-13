@@ -1,4 +1,8 @@
-# Optional public-pause EOT diagnostic (src/synth/eot_bench.py).
+# Smart Turn v3.2 end-of-turn sidecar (default on the LFM3 path) and the
+# public-pause diagnostic. Smart Turn needs onnxruntime (in requirements.txt),
+# huggingface_hub and transformers; pandas/pyarrow are only for the offline
+# `eot_bench.py` replay.
+# The first Smart Turn use downloads the model from Hugging Face.
 -r requirements.txt
 pandas>=2.2
 pyarrow>=17
