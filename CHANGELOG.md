@@ -6,6 +6,35 @@ released default. No version numbers are assigned here without a release tag.
 
 ## Unreleased
 
+- Made the product launchers path-independent: the PowerShell launcher derives
+  the WSL script from its own repository location, and the WSL product launcher
+  resolves its root from `BASH_SOURCE`.
+- Pinned the intended 4 GB profile in both launchers: `MMOFFLOAD=0` is passed
+  through `WSLENV` or exported directly so llama.cpp receives
+  `--no-mmproj-offload`; 1280 remains the default context, 1536 is explicit and
+  1024 stays debug-only. No app-level VRAM run with `MMOFFLOAD=0` has been
+  measured yet; the 3.6 GB total ceiling is expected, not demonstrated.
+- Added the Smart Turn runtime to the quick-start requirements, documented
+  optional Piper and Kokoro installs and model files, and added their
+  third-party notices. `piper-tts` is GPL-3.0-or-later; Kokoro-82M weights are
+  Apache-2.0.
+- Expanded the data-handling page with an artifact table, retention/deletion
+  guidance and the external recipients for ASR/reply text, memory facts, search,
+  weather, expert delegation, development runs and the Smart Turn download.
+- Documented the 2000 ms pause cap as the shipped default (selectable alongside
+  the shorter presets), corrected EOT defaults to the 1100 ms first-query and
+  commit floor plus the 2 s cap, and aligned the launcher thresholds 0.95/0.90.
+- Documented that `LOCALVOICE_JARVIS=1` alone does not enable LFM tools or ASR;
+  use `LOCALVOICE_JARVIS_TOOLS=1` or the launcher. The launcher selects LFM or
+  Piper and does not select Kokoro. In JARVIS mode LFM3 is text-only, so tool and
+  free-form answers share one `/tts` voice.
+- Documented that half duplex is the shipped default: microphone input is
+  discarded during playback and the echo tail; full duplex is an explicit
+  experiment that is downgraded when echo cancellation is weak.
+- Added a documented one-time log-scrub command for pre-fix transcript-bearing
+  `outputs/logs/` history; originals are left in place for review.
+- Tracked the conversation-defaults document in the public docs allowlist and
+  ignored local `.playwright-mcp/` browser snapshots.
 - Check more of a search query when screening unrelated results.
 
 - Retry obviously unrelated Bing results with DuckDuckGo and disclose the fallback.
@@ -52,7 +81,8 @@ released default. No version numbers are assigned here without a release tag.
 - Refined the conversation interface with responsive controls and clearer
   connection and processing status.
 - Added an adjustable pause before replying, with quick, balanced, and patient
-  settings. The default remains 480 ms; longer pauses add latency.
+  settings. At that time the default remained 480 ms; the current shipped
+  default is the 2000 ms cap, and longer pauses add latency.
 - Added a public change log and an experiment ledger with outcomes, decisions,
   reproduction references, and evidence limits.
 

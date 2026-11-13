@@ -15,9 +15,12 @@ experiment's `audio` directory. Per-turn archives contain:
 | File | Meaning |
 | --- | --- |
 | input.wav | Exact 16 kHz request WAV submitted by the app, including its capture processing |
-| request.json | Backend request information. LFM2.5 chat records request fields; LFM3 realtime records a summary with the input WAV and reset flag, not the exact WebSocket frames. Agent turns record the local synthesis request, not cloud or transcription requests. |
+| request.json | First backend request. LFM2.5 chat records request fields; LFM3 realtime records a summary with the input WAV and reset flag, not the exact WebSocket frames. Agent turns record the local synthesis request, not cloud or transcription requests. URLs and secret-like fields are sanitized in provenance/request payloads. |
+| requests.json | Later request-shaped payloads appended in order, with the same sanitization as `request.json`. |
+| cover-request.json / cover-requests.json | The optional cover-phrase synthesis request and any later cover requests. These follow the same payload/sanitization rules as answer requests. |
 | generated.f32 | Authoritative decoded mono float32 samples, little endian, 24 kHz |
 | generated.wav | PCM16 preview; native PCM16 samples round-trip correctly |
+| cover.wav / cover.f32 | Optional cover-phrase synthesized audio on its own stream; same sensitivity as generated speech |
 | generation.json | Reported text, error/cancellation, finish reason and timings |
 | playback.json | Source samples whose blocking output write succeeded, separate from generated samples; buffered audio may still be interrupted before audibility |
 | status.json / manifest.json | Lifecycle state and file hashes; finalized only after generation and playback finish |

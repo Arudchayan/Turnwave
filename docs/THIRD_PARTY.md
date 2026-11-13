@@ -8,21 +8,34 @@ llama.cpp notice for source included in the patches is preserved in
 | Component | Role | Source / terms to review |
 | --- | --- | --- |
 | Heretic | Optional model-modification research tool | [Upstream project and license](https://github.com/p-e-w/heretic) |
-| LiquidAI LFM2.5-Audio-1.5B | Direct audio input/output model | [Model card](https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B), [LFM Open License v1.0](https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B/blob/main/LICENSE) |
-| LiquidAI LFM3-Omni-2B | Optional newer local audio model | [Model card](https://huggingface.co/LiquidAI/LFM3-Omni-2B), [LFM Open License v1.0](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/blob/main/LICENSE) |
+| OpenCode | Optional cloud conversation, search-assisted answers and development runs | [OpenCode](https://opencode.ai/), [Go privacy terms](https://opencode.ai/v2/docs/console/go/#privacy) |
+| Open-Meteo | Weather and place geocoding for the local weather tool | [Open-Meteo](https://open-meteo.com/), [terms](https://open-meteo.com/en/terms) |
+| Brave Search | Optional search provider when a key is configured | [Search API](https://api-dashboard.search.brave.com/app/documentation/web-search/get-started), [terms](https://brave.com/terms-of-service/) |
+| DuckDuckGo HTML / Bing RSS | Keyless search fallbacks | [DuckDuckGo](https://duckduckgo.com/), [Bing](https://www.bing.com/) terms |
+| Wikipedia / Wikimedia | Search fallback when a web search returns no usable results | [Wikimedia](https://www.wikimedia.org/), [API terms](https://www.mediawiki.org/wiki/API:Etiquette) |
+| Piper TTS and voices | Optional CPU JARVIS voice (`-JarvisVoice`) | [piper-tts](https://pypi.org/project/piper-tts/) and [Piper](https://github.com/OHF-Voice/piper1-gpl) are GPL-3.0-or-later; voice models carry their own terms |
+| Kokoro-82M and kokoro-onnx | Optional CPU JARVIS voice for direct app launches | [Kokoro-82M weights and voices](https://huggingface.co/hexgrad/Kokoro-82M) are Apache-2.0; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) is MIT; [onnx](https://github.com/onnx/onnx) is Apache-2.0 |
+| Hugging Face Hub / Transformers | Smart Turn model download and feature extraction | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub), [Transformers](https://github.com/huggingface/transformers) |
+| LiquidAI LFM2.5-Audio-1.5B | Legacy direct audio input/output model | [Model card](https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B), [LFM Open License v1.0](https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B/blob/main/LICENSE) |
+| LiquidAI LFM3-Omni-2B | Default local audio model | [Model card](https://huggingface.co/LiquidAI/LFM3-Omni-2B), [LFM Open License v1.0](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/blob/main/LICENSE) |
 | LiquidAI LFM3-Audio-2B | Optional realtime audio model | [Model card](https://huggingface.co/LiquidAI/LFM3-Audio-2B), [license](https://huggingface.co/LiquidAI/LFM3-Audio-2B/blob/main/LICENSE) |
-| llama.cpp Liquid audio integration | External native GGUF runner; local derived patches | [PR 18641](https://github.com/ggml-org/llama.cpp/pull/18641), [upstream license at pinned source](https://github.com/ggml-org/llama.cpp/blob/ec9d1fdd9cc18643c5e161b65b8053f6f6f34a4b/LICENSE) |
-| llama.cpp b12032 or newer | Optional LFM3 realtime and speech runner | [Upstream](https://github.com/ggml-org/llama.cpp), [license](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
+| llama.cpp Liquid audio integration | Legacy LFM2.5 native GGUF runner; local derived patches | [PR 18641](https://github.com/ggml-org/llama.cpp/pull/18641), [upstream license at pinned source](https://github.com/ggml-org/llama.cpp/blob/ec9d1fdd9cc18643c5e161b65b8053f6f6f34a4b/LICENSE) |
+| llama.cpp b12032 or newer | Default LFM3 realtime and speech runner; also the optional LFM3-Audio-2B transport | [Upstream](https://github.com/ggml-org/llama.cpp), [license](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
 | livekit/eot-bench-data | Public English conversational pauses for the EOT diagnostic | [Dataset](https://huggingface.co/datasets/livekit/eot-bench-data), CC BY 4.0 |
-| Smart Turn v3.2 | Optional end-of-turn ONNX classifier | [Model](https://huggingface.co/pipecat-ai/smart-turn-v3), BSD-2-Clause |
+| Smart Turn v3.2 | End-of-turn ONNX classifier, default on the LFM3 path | [Model](https://huggingface.co/pipecat-ai/smart-turn-v3), BSD-2-Clause |
 | pywebrtc-audio | Echo processing wrapper | [Project](https://pypi.org/project/pywebrtc-audio/) and installed distribution notices |
 | Silero VAD | Voice activity detection | [Upstream](https://github.com/snakers4/silero-vad) |
 | ONNX Runtime | CPU inference runtime | [Upstream](https://github.com/microsoft/onnxruntime) |
 | sounddevice / PortAudio, NumPy | Device I/O and arrays | [sounddevice](https://python-sounddevice.readthedocs.io/), [PortAudio](https://www.portaudio.com/), [NumPy](https://numpy.org/) |
 | websocket-client | Local LFM3 realtime transport | [Project and license](https://github.com/websocket-client/websocket-client) |
 
-Models, native binaries and vendored dependency distributions are not included.
-Obtain them separately and retain applicable notices. The native source pin is
+Models, native binaries, voice weights and vendored dependency distributions are
+not included. Obtain them separately and retain applicable notices.
+`requirements-piper.txt` installs `piper-tts`, which is GPL-3.0-or-later;
+`requirements-kokoro.txt` installs MIT/Apache-2.0 packages, while the Kokoro-82M
+weights and `voices-v1.0.bin` are Apache-2.0. Piper and Kokoro voice assets can
+carry voice-specific terms in addition to the code license; review both before
+redistributing audio. The native source pin is
 `ec9d1fdd9cc18643c5e161b65b8053f6f6f34a4b`; model asset hashes used by the
 illustrative replies are recorded in [examples.json](../research/examples/examples.json).
 

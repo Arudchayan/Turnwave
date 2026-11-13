@@ -93,8 +93,8 @@
     },
     {
       "path": "research/floor_replay_summary.json",
-      "sha256": "820b5a69049aa3d65777bd4544ff1a5848db76ecea47cef5580927b17f80d9f7",
-      "bytes": 1609,
+      "sha256": "6cc12163586264f07499aba8ea26cde584d25984e376de57c232c0744828d0fd",
+      "bytes": 12807,
       "kind": "evidence_json",
       "source_type": "curated_public_research_aggregate",
       "contains_human_recording": false,
@@ -111,8 +111,8 @@
     },
     {
       "path": "research/floor_acoustic_summary.json",
-      "sha256": "53ee72cd8928aa6491902f9d5514bc0d2bc12d9c8560e126df6ce3d05c2479d3",
-      "bytes": 4324,
+      "sha256": "528eb2c7da8fa20d44b33223d407610cdc3b36a09683b548d08ff11751480a75",
+      "bytes": 5129,
       "kind": "evidence_json",
       "source_type": "curated_public_research_aggregate",
       "contains_human_recording": false,

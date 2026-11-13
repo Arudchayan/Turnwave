@@ -47,12 +47,18 @@ Run the same script with the current default first (unset `LOCALVOICE_FLOOR_MODE
 and `LOCALVOICE_EOT_MODEL`, and use HTTP), then in the four experimental arms.
 Keep one variable between adjacent experimental arms.
 
+The shipped default is half duplex: microphone input is discarded while playback
+is active and for the echo tail, so the backchannel and spoken-stop rows do not
+reach capture. For the floor arms below, set `LOCALVOICE_DUPLEX=full` and confirm
+the reported ERLE is adequate; otherwise test with the interface stop control and
+skip rows 2–3. Do not treat a half-duplex pass as evidence for voice barge-in.
+
 | Arm | Floor | EOT | Backend |
 | --- | --- | --- | --- |
 | A | `hard` | off | LFM2.5 HTTP |
 | B | `reversible` | off | LFM2.5 HTTP |
-| C | `reversible` | Smart Turn, 1 s | LFM2.5 HTTP |
-| D | `reversible` | Smart Turn, 1 s | LFM3 realtime (optional) |
+| C | `reversible` | Smart Turn, shipped 1100 ms floor and 2 s cap | LFM2.5 HTTP |
+| D | `reversible` | Smart Turn, shipped 1100 ms floor and 2 s cap | LFM3 realtime (optional) |
 
 Start the LFM2.5 server:
 
@@ -69,6 +75,9 @@ wsl -d Ubuntu bash -c 'LOCALVOICE_MODEL_DIR="$PWD/models/LFM3-Audio-2B-GGUF" LM=
 App environment per arm:
 
 ```powershell
+# Floor arms A-C need capture during playback; omit this for the half-duplex default.
+$env:LOCALVOICE_DUPLEX = "full"
+
 # A
 $env:LOCALVOICE_BACKEND = "lfm2"
 $env:LOCALVOICE_TRANSPORT = "http"
@@ -86,19 +95,29 @@ $env:LOCALVOICE_BACKEND = "lfm2"
 $env:LOCALVOICE_TRANSPORT = "http"
 $env:LOCALVOICE_FLOOR_MODE = "reversible"
 $env:LOCALVOICE_EOT_MODEL = "smart-turn"
-$env:LOCALVOICE_EOT_TIMEOUT_MS = "1000"
-$env:LOCALVOICE_EOT_FIRST_THRESHOLD = "0.9"
-$env:LOCALVOICE_EOT_THRESHOLD = "0.7"
+$env:LOCALVOICE_EOT_TIMEOUT_MS = "2000"
+$env:LOCALVOICE_EOT_FIRST_QUERY_MS = "1100"
+$env:LOCALVOICE_EOT_MIN_COMMIT_MS = "1100"
+$env:LOCALVOICE_EOT_FIRST_THRESHOLD = "0.95"
+$env:LOCALVOICE_EOT_THRESHOLD = "0.90"
 
 # D
 $env:LOCALVOICE_BACKEND = "lfm3"
 Remove-Item Env:LOCALVOICE_AGENT, Env:LOCALVOICE_ASR_SERVER -ErrorAction SilentlyContinue
 $env:LOCALVOICE_TRANSPORT = "realtime"
 $env:LOCALVOICE_REALTIME = "ws://127.0.0.1:8080/v1/realtime"
+$env:LOCALVOICE_EOT_MODEL = "smart-turn"
+$env:LOCALVOICE_EOT_TIMEOUT_MS = "2000"
+$env:LOCALVOICE_EOT_FIRST_QUERY_MS = "1100"
+$env:LOCALVOICE_EOT_MIN_COMMIT_MS = "1100"
+$env:LOCALVOICE_EOT_FIRST_THRESHOLD = "0.95"
+$env:LOCALVOICE_EOT_THRESHOLD = "0.90"
 ```
 
-For the LFM3 arm, install `requirements-realtime.txt`; for EOT arms install
-`requirements-eot.txt`.
+For Smart Turn install `requirements-eot.txt`; for the LFM3 arm also install
+`requirements-realtime.txt`. The first Smart Turn use downloads the model from
+Hugging Face. The product launcher also sets `MMOFFLOAD=0`; use the same setting
+for comparable server runs.
 
 ## 3. Scripted session
 
@@ -147,8 +166,10 @@ A change is a candidate for the default only if:
 
 - **Floor:** reversible reduces backchannel/cough false cut-offs without
   increasing missed floor takes; stop latency p50 is within ~200 ms of hard.
-- **EOT:** the 1 s sidecar reduces mid-pause cut-offs without increasing
-  endpoint-to-first-audio p90 beyond ~1.2 s.
+- **EOT:** the shipped 1100 ms first-query/commit floor and 2 s cap reduce
+  mid-pause cut-offs without increasing endpoint-to-first-audio p90 beyond the
+  cap plus normal first-audio latency. Record the actual p90; do not describe a
+  historical 1 s sweep as the shipped default.
 - **Memory:** interruption recall does not regress.
 - **Stability:** no new archive, device or server errors.
 
@@ -158,8 +179,10 @@ results may reject the reversible default even if the authored replay passed.
 
 ## 6. Known limits before you start
 
-- The 0.9/0.7 EOT schedule was selected on English data; German and Spanish
-  zero-shot transfer was weak. Do not assume it generalizes to another language.
+- The 0.9/0.7 EOT schedule from the diagnostic was selected on English data;
+  the launcher uses 0.95/0.90 instead. Neither schedule was validated on German
+  or Spanish, where zero-shot transfer was weak. Do not assume either generalizes
+  to another language.
 - The acoustic stress replay did not preserve a 220 ms backchannel under
   synthetic echo; headphones are the cleaner first test.
 - LFM3 latency and long-session behavior are not yet controlled benchmarks.

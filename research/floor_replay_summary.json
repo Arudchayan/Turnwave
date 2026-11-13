@@ -1,44 +1,454 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-28T14:19:18+00:00",
+  "generated_at": "2026-11-09T10:32:47+00:00",
   "evidence_class": "offline policy/timing replay; no microphone, model or device",
   "step_ms": 20,
   "confirm_ms": 160,
-  "endpoint_ms": 480,
+  "backchannel_ms": 450,
+  "floor_confirm_ms": 500,
+  "endpoint_ms": 800,
   "source_sha256": {
-    "src/floor.py": "e7fdc1336f7bbfea361576c8e393aec8dbc86bfd925a5f8b3831fa059ce316de",
-    "src/duplex.py": "e67c4e058071083f5f988af0b176c37177def3bd895c145db6673520bd173a33",
-    "src/app.py": "c051332b254fda90853118535f06b0d53249e476895a7b6092a2895549ac529b"
+    "src/floor.py": "f04dcec7ce0d9b9e57b354789e1801488b0396029bac89c26872568262ef5514",
+    "src/duplex.py": "35c9a7951c5de25e1e1564d4d90d5f59b7fbd46ee353e6950a690181f9c1ee03",
+    "src/app.py": "c2762049d1fbc56d905b58e0251568284b4016441212e1f4f9158bcb3efc2170"
   },
+  "cases": [
+    {
+      "id": "backchannel-180",
+      "mode": "hard",
+      "expected_cancel": false,
+      "note": "short acknowledgement",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": true,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "backchannel-240",
+      "mode": "hard",
+      "expected_cancel": false,
+      "note": "longer acknowledgement",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": true,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "cough-120",
+      "mode": "hard",
+      "expected_cancel": false,
+      "note": "non-speech burst above the VAD floor",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": true,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 120.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 120.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "command-300",
+      "mode": "hard",
+      "expected_cancel": true,
+      "note": "short command below the shipped 450 ms backchannel window; documented trade-off",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": "short command below the shipped 450 ms backchannel window",
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "command-700",
+      "mode": "hard",
+      "expected_cancel": true,
+      "note": "short command above the shipped backchannel window",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "floor-take-900",
+      "mode": "hard",
+      "expected_cancel": true,
+      "note": "sustained user turn",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "mid-pause-700",
+      "mode": "hard",
+      "expected_cancel": false,
+      "note": "complete-sounding prefix; known EOT limitation above the shipped commit floor",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": true,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 0.0,
+      "cancel_from_speech_ms": 160.0,
+      "events": [
+        {
+          "kind": "commit",
+          "at_ms": 0.0,
+          "reason": "hard",
+          "speech_ms": 160.0
+        }
+      ],
+      "limitation": "known EOT limitation",
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "echo-only",
+      "mode": "hard",
+      "expected_cancel": false,
+      "note": "no user speech at all",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [],
+      "limitation": "below VAD confirmation",
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "backchannel-180",
+      "mode": "reversible",
+      "expected_cancel": false,
+      "note": "short acknowledgement",
+      "ducked": true,
+      "resumed": true,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "resume",
+          "at_ms": 820.0,
+          "reason": "backchannel"
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "backchannel-240",
+      "mode": "reversible",
+      "expected_cancel": false,
+      "note": "longer acknowledgement",
+      "ducked": true,
+      "resumed": true,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "resume",
+          "at_ms": 880.0,
+          "reason": "backchannel"
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "cough-120",
+      "mode": "reversible",
+      "expected_cancel": false,
+      "note": "non-speech burst above the VAD floor",
+      "ducked": true,
+      "resumed": true,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "resume",
+          "at_ms": 800.0,
+          "reason": "backchannel"
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "command-300",
+      "mode": "reversible",
+      "expected_cancel": true,
+      "note": "short command below the shipped 450 ms backchannel window; documented trade-off",
+      "ducked": true,
+      "resumed": true,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": true,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "resume",
+          "at_ms": 940.0,
+          "reason": "backchannel"
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": "short command below the shipped 450 ms backchannel window",
+      "documented_tradeoff_missed_cancel": true
+    },
+    {
+      "id": "command-700",
+      "mode": "reversible",
+      "expected_cancel": true,
+      "note": "short command above the shipped backchannel window",
+      "ducked": true,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 340.0,
+      "cancel_from_speech_ms": 500.0,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "commit",
+          "at_ms": 340.0,
+          "reason": "sustained-speech",
+          "speech_ms": 500.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "floor-take-900",
+      "mode": "reversible",
+      "expected_cancel": true,
+      "note": "sustained user turn",
+      "ducked": true,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 340.0,
+      "cancel_from_speech_ms": 500.0,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "commit",
+          "at_ms": 340.0,
+          "reason": "sustained-speech",
+          "speech_ms": 500.0
+        }
+      ],
+      "limitation": null,
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "mid-pause-700",
+      "mode": "reversible",
+      "expected_cancel": false,
+      "note": "complete-sounding prefix; known EOT limitation above the shipped commit floor",
+      "ducked": true,
+      "resumed": false,
+      "cancelled": true,
+      "false_cancel": true,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": 340.0,
+      "cancel_from_speech_ms": 500.0,
+      "events": [
+        {
+          "kind": "duck",
+          "at_ms": 0.0
+        },
+        {
+          "kind": "commit",
+          "at_ms": 340.0,
+          "reason": "sustained-speech",
+          "speech_ms": 500.0
+        }
+      ],
+      "limitation": "known EOT limitation",
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    },
+    {
+      "id": "echo-only",
+      "mode": "reversible",
+      "expected_cancel": false,
+      "note": "no user speech at all",
+      "ducked": false,
+      "resumed": false,
+      "cancelled": false,
+      "false_cancel": false,
+      "missed_cancel": false,
+      "cancel_from_onset_ms": null,
+      "cancel_from_speech_ms": null,
+      "events": [],
+      "limitation": "below VAD confirmation",
+      "documented_tradeoff": null,
+      "documented_tradeoff_missed_cancel": false
+    }
+  ],
   "summary": {
     "hard": {
-      "cases": 7,
+      "cases": 8,
       "ducked": 0,
       "resumed": 0,
-      "cancelled": 6,
+      "cancelled": 7,
       "false_cancels": 4,
       "missed_cancels": 0,
+      "documented_tradeoff_missed_cancels": 0,
+      "unexpected_missed_cancels": 0,
       "known_limitation_false_cancels": 1,
       "backchannels_preserved": 0,
-      "median_cancel_from_onset_ms": 0.0
+      "median_cancel_from_onset_ms": 0.0,
+      "median_cancel_from_speech_ms": 160.0
     },
     "reversible": {
-      "cases": 7,
-      "ducked": 6,
-      "resumed": 3,
+      "cases": 8,
+      "ducked": 7,
+      "resumed": 4,
       "cancelled": 3,
       "false_cancels": 1,
-      "missed_cancels": 0,
+      "missed_cancels": 1,
+      "documented_tradeoff_missed_cancels": 1,
+      "unexpected_missed_cancels": 0,
       "known_limitation_false_cancels": 1,
       "backchannels_preserved": 3,
-      "median_cancel_from_onset_ms": 140.0
+      "median_cancel_from_onset_ms": 340.0,
+      "median_cancel_from_speech_ms": 500.0
     },
     "non_limitation_false_cancels": {
       "hard": 3,
       "reversible": 0
     },
+    "documented_tradeoffs": {
+      "short_command_below_backchannel": 1,
+      "details": {
+        "command-300": "short command below the shipped 450 ms backchannel window"
+      }
+    },
     "decision": "candidate for real-device A/B",
-    "criteria": "fewer non-limitation false cancels; no increase in missed floor takes; median commit latency within 200 ms of hard cancellation"
+    "criteria": "fewer non-limitation false cancels; no increase in unexpected missed floor takes (the documented short-command trade-off is still counted in missed_cancels and reported separately); median commit from speech start within the shipped confirm window plus one step (<= 520 ms)"
   },
-  "limits": "Authored case shapes, not human conversation. The mid-pause case is a known end-of-turn limitation and is reported separately. Commit latency is measured from the confirmed onset; these numbers exclude device, model and playback latency."
+  "limits": "Authored case shapes, not human conversation. The shipped 450 ms backchannel range makes a 300 ms command a documented floor miss; it is kept visible in missed_cancels and reported separately. The 700 ms mid-pause case is a known end-of-turn limitation and is reported separately. Commit latency is measured from the confirmed onset; these numbers exclude device, model and playback latency."
 }

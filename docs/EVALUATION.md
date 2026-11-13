@@ -122,16 +122,18 @@ room study.
 
 On four cases at 20 ms steps, both hard and reversible modes started on 3/4
 (echo-only did not start) and committed 3/3. The 220 ms backchannel produced
-about 316 ms of VAD evidence in this synthetic double-talk, so it crossed the
-300 ms commit threshold instead of resuming. This is a negative transfer result:
-the authored 3/3 backchannel preservation in the policy replay did not survive
-the real frontend and echo. The reversible path still ducked first and delayed
-the commit by about 220 ms, but it did not preserve the turn.
+96 ms of speech evidence in hard mode and 512 ms in reversible mode; both
+committed it, so the short acknowledgement was not preserved. This is a
+negative transfer result: the authored backchannel preservation in the policy
+replay did not survive the real frontend and echo. The reversible path ducked
+first and delayed the commit to 512 ms of evidence, but it did not preserve the
+turn.
 
-The acoustic result is a reason the reversible feature remains opt-in. The app's
-default uses deferred interruption; `hard` is an explicit experimental mode.
-Backchannel preservation needs either better double-talk
-evidence, a different duration/energy policy, or real-device tuning.
+The acoustic result is a reason full-duplex barge-in remains opt-in. The default
+half-duplex speaker-safe mode ignores microphone input while the speaker is
+audible and through the echo tail; `hard` and reversible interruption are
+explicit experimental modes. Backchannel preservation needs either better
+double-talk evidence, a different duration/energy policy, or real-device tuning.
 
 The separate delayed-tail comparison in [results](RESULTS.md) stops adding the
 render reference after playback ends and evaluates standard versus experimental
@@ -160,17 +162,22 @@ final). An earlier draft mixed pause sets and is superseded.
 Wilson 95% intervals for the false cut-off rate were 57.13–65.95% for the fixed
 endpoint, 23.51–31.60% for the 1 s schedule and 13.49–20.25% for the 2 s
 schedule. The threshold-free AUC was 0.84 at 300 ms, 0.85 at 500 ms and 0.85 at
-800 ms. The 1 s schedule is the default behind `LOCALVOICE_EOT_MODEL=smart-turn`;
-the 2 s timeout is the lower-false-cut-off option. Most final turns commit at
-the 300 ms query, while uncertain turns are bounded by the timeout. The single
-300 ms query has the lowest false cut-off but misses 24% of final pauses; the
-timeout recovers those turns. Re-querying without a timeout increases false
+800 ms. These rows are historical sweeps: they used a 300 ms first query and the
+0.9/0.7 threshold schedule. The shipped app now waits 1100 ms before the first
+query, will not commit before 1100 ms, and caps the wait at 2000 ms; the
+one-command launcher also sets 0.95/0.90. The 1 s row is retained for
+comparison, not as the current default. In the sweep most final turns committed
+at the 300 ms query, while uncertain turns were bounded by the timeout. The
+single 300 ms query has the lowest false cut-off but misses 24% of final pauses;
+the timeout recovers those turns. Re-querying without a timeout increases false
 cut-offs relative to one query (26.29% vs 23.28%) because a mid-turn pause gets
 more chances to cross the threshold.
 
 The 0.9-first / 0.7-later schedule was selected by sweeping the saved scores on
-the same 864 pauses. To check that selection without leaking a conversation
-across halves, conversations were split deterministically by even/odd group:
+the same 864 pauses. It remains the bare `src/app.py` default; the one-command
+launcher pins the more conservative 0.95/0.90 schedule. To check that selection
+without leaking a conversation across halves, conversations were split
+deterministically by even/odd group:
 thresholds were chosen on 48 conversations and scored once on the other 48
 (466 pauses, 255 mid-turn).
 
@@ -458,6 +465,9 @@ The authored short-turn labels express the experimenter's intended task, not spo
 
 ## Release validation on 2026-10-18
 
+This section is historical. The current suite count is recorded in the
+[README](../README.md#tests).
+
 The complete automated suite passed **390 tests** in the development checkout
 and **390 tests** in the separate public copy (Python 3.12). The evidence verifier,
 publication worktree/index checks and local documentation-link checks passed.
@@ -476,8 +486,9 @@ speech recognition and speech output while its cloud agent formulated answers.
 The available diagnostics recorded speech starts, nonempty transcriptions,
 no reported input drops or clipping, and native 16 kHz microphone capture.
 They did not retain microphone audio or reference words, so they cannot judge
-whether those transcriptions were correct or why the user found them poor.
-The default quick end-of-turn setting waits 480 ms of silence; a longer setting
+whether those transcriptions were correct or why the user found them poor. The
+investigation ran with the then-default 480 ms silence wait; the current shipped
+default is the 2000 ms Smart Turn cap with an 1100 ms commit floor. A longer wait
 may help if a sentence is split, but the logs do not establish this as the cause.
 
 ## Controlled screen

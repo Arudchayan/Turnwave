@@ -3,26 +3,9 @@
   "evidence_class": "offline acoustic stress replay; public human near-end + generated far-end + synthetic echo",
   "near_source": "librispeech-dummy",
   "step_ms": 20,
-  "summary": {
-    "hard": {
-      "cases": 4,
-      "started": 3,
-      "ducked": 0,
-      "resumed": 0,
-      "cancelled": 3,
-      "false_cancels": 1,
-      "missed": 0
-    },
-    "reversible": {
-      "cases": 4,
-      "started": 3,
-      "ducked": 3,
-      "resumed": 0,
-      "cancelled": 3,
-      "false_cancels": 1,
-      "missed": 0
-    }
-  },
+  "backchannel_ms": 450,
+  "floor_confirm_ms": 500,
+  "endpoint_ms": 800,
   "cases": [
     {
       "id": "echo_only",
@@ -32,10 +15,12 @@
       "resumed": false,
       "cancelled": false,
       "cancel_at_ms": null,
+      "near_energy": 0.0,
+      "actions": [],
       "expected_cancel": false,
       "false_cancel": false,
       "missed": false,
-      "actions": []
+      "limitation": null
     },
     {
       "id": "backchannel",
@@ -45,17 +30,19 @@
       "resumed": false,
       "cancelled": true,
       "cancel_at_ms": 1660.0,
-      "expected_cancel": false,
-      "false_cancel": true,
-      "missed": false,
+      "near_energy": 0.01085,
       "actions": [
         {
           "kind": "commit",
           "at_ms": 1660.0,
-          "speech_ms": 0.0,
+          "speech_ms": 96.0,
           "reason": "hard"
         }
-      ]
+      ],
+      "expected_cancel": false,
+      "false_cancel": true,
+      "missed": false,
+      "limitation": null
     },
     {
       "id": "floor_take",
@@ -65,17 +52,19 @@
       "resumed": false,
       "cancelled": true,
       "cancel_at_ms": 1660.0,
-      "expected_cancel": true,
-      "false_cancel": false,
-      "missed": false,
+      "near_energy": 0.03561,
       "actions": [
         {
           "kind": "commit",
           "at_ms": 1660.0,
-          "speech_ms": 0.0,
+          "speech_ms": 96.0,
           "reason": "hard"
         }
-      ]
+      ],
+      "expected_cancel": true,
+      "false_cancel": false,
+      "missed": false,
+      "limitation": null
     },
     {
       "id": "mid_pause",
@@ -85,17 +74,19 @@
       "resumed": false,
       "cancelled": true,
       "cancel_at_ms": 1660.0,
-      "expected_cancel": true,
-      "false_cancel": false,
-      "missed": false,
+      "near_energy": 0.04004,
       "actions": [
         {
           "kind": "commit",
           "at_ms": 1660.0,
-          "speech_ms": 0.0,
+          "speech_ms": 96.0,
           "reason": "hard"
         }
-      ]
+      ],
+      "expected_cancel": false,
+      "false_cancel": true,
+      "missed": false,
+      "limitation": "known EOT limitation"
     },
     {
       "id": "echo_only",
@@ -105,10 +96,12 @@
       "resumed": false,
       "cancelled": false,
       "cancel_at_ms": null,
+      "near_energy": 0.0,
+      "actions": [],
       "expected_cancel": false,
       "false_cancel": false,
       "missed": false,
-      "actions": []
+      "limitation": null
     },
     {
       "id": "backchannel",
@@ -117,10 +110,8 @@
       "ducked": true,
       "resumed": false,
       "cancelled": true,
-      "cancel_at_ms": 1880.0,
-      "expected_cancel": false,
-      "false_cancel": true,
-      "missed": false,
+      "cancel_at_ms": 2640.0,
+      "near_energy": 0.01085,
       "actions": [
         {
           "kind": "duck",
@@ -130,11 +121,15 @@
         },
         {
           "kind": "commit",
-          "at_ms": 1880.0,
-          "speech_ms": 316.0,
+          "at_ms": 2640.0,
+          "speech_ms": 512.0,
           "reason": "sustained-speech"
         }
-      ]
+      ],
+      "expected_cancel": false,
+      "false_cancel": true,
+      "missed": false,
+      "limitation": null
     },
     {
       "id": "floor_take",
@@ -143,10 +138,8 @@
       "ducked": true,
       "resumed": false,
       "cancelled": true,
-      "cancel_at_ms": 1880.0,
-      "expected_cancel": true,
-      "false_cancel": false,
-      "missed": false,
+      "cancel_at_ms": 2060.0,
+      "near_energy": 0.03561,
       "actions": [
         {
           "kind": "duck",
@@ -156,11 +149,15 @@
         },
         {
           "kind": "commit",
-          "at_ms": 1880.0,
-          "speech_ms": 316.0,
+          "at_ms": 2060.0,
+          "speech_ms": 512.0,
           "reason": "sustained-speech"
         }
-      ]
+      ],
+      "expected_cancel": true,
+      "false_cancel": false,
+      "missed": false,
+      "limitation": null
     },
     {
       "id": "mid_pause",
@@ -169,10 +166,8 @@
       "ducked": true,
       "resumed": false,
       "cancelled": true,
-      "cancel_at_ms": 1880.0,
-      "expected_cancel": true,
-      "false_cancel": false,
-      "missed": false,
+      "cancel_at_ms": 2060.0,
+      "near_energy": 0.04004,
       "actions": [
         {
           "kind": "duck",
@@ -182,12 +177,40 @@
         },
         {
           "kind": "commit",
-          "at_ms": 1880.0,
-          "speech_ms": 316.0,
+          "at_ms": 2060.0,
+          "speech_ms": 512.0,
           "reason": "sustained-speech"
         }
-      ]
+      ],
+      "expected_cancel": false,
+      "false_cancel": true,
+      "missed": false,
+      "limitation": "known EOT limitation"
     }
   ],
-  "limits": "One speaker/model voice pair, synthetic echo, no real room, microphone, speaker or live model. Mid-pause is a known EOT limitation. Not a room acceptance test."
+  "summary": {
+    "hard": {
+      "cases": 4,
+      "started": 3,
+      "ducked": 0,
+      "resumed": 0,
+      "cancelled": 3,
+      "false_cancels": 2,
+      "known_limitation_false_cancels": 1,
+      "missed": 0,
+      "non_limitation_false_cancels": 1
+    },
+    "reversible": {
+      "cases": 4,
+      "started": 3,
+      "ducked": 3,
+      "resumed": 0,
+      "cancelled": 3,
+      "false_cancels": 2,
+      "known_limitation_false_cancels": 1,
+      "missed": 0,
+      "non_limitation_false_cancels": 1
+    }
+  },
+  "limits": "One speaker/model voice pair, synthetic echo, no real room, microphone, speaker or live model. The shipped 450/500 ms policy is used; the 700 ms mid-pause prefix is a known EOT limitation and is reported separately. Not a room acceptance test."
 }

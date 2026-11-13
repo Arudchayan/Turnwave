@@ -301,8 +301,8 @@ snapshots above. Methods and limits are in [evaluation](EVALUATION.md).
 
 | Question | Evidence | Result |
 | --- | --- | --- |
-| Does reversible floor control preserve short backchannels? | Seven authored barge-in shapes; plus a real-frontend acoustic stress replay | Authored: hard 3 non-limitation false cancels, 0/3 backchannels preserved; reversible 0 false cancels, 3/3 preserved, 0 missed, median commit 140 ms. Acoustic stress: a 220 ms backchannel produced ~316 ms of VAD evidence and was committed by both modes. |
-| Does Smart Turn improve the public-pause trade-off? | 400 English turns from `livekit/eot-bench-data`; conversation-grouped split, 466 held-out pauses | Fixed 480 ms: 63.92% false cut-offs, 100% recall. Two-threshold 0.9/0.7 re-query + 1 s default: 31.37% false cut-offs, 100% recall, p90 1 s; 2 s: 19.22%, p90 2 s. |
+| Does reversible floor control preserve short backchannels? | 16 authored barge-in cases at 20 ms steps; plus a real-frontend acoustic stress replay | Authored: hard 4 false cancels and 0 missed; reversible 1 false cancel, 1 missed cancel (documented tradeoff) and 4 resumed. Acoustic stress: a 220 ms backchannel produced 96 ms (hard) / 512 ms (reversible) of speech evidence and was committed by both modes. Shipped defaults are 450 ms backchannel / 500 ms confirm with an 800 ms replay endpoint. |
+| Does Smart Turn improve the public-pause trade-off? | 400 English turns from `livekit/eot-bench-data`; conversation-grouped split, 466 held-out pauses | Fixed 480 ms: 63.92% false cut-offs, 100% recall. Historical 0.9/0.7 re-query + 1 s cap: 31.37% false cut-offs, 100% recall, p90 1 s; 2 s: 19.22%, p90 2 s. The shipped app uses a 1100 ms first-query/commit floor and 2 s cap; the launcher sets 0.95/0.90. |
 | Does the English EOT schedule transfer cross-lingually? | 400 German and 400 Spanish turns, English thresholds fixed | German: fixed 62.95% false cut-offs vs 45.40% (1 s) / 39.55% (2 s), 100% recall. Spanish: 67.25% vs 59.22% / 52.93%. Transfer is weak; per-language calibration needed. |
 | Is Smart Turn fast enough on this CPU? | 19 warm 8 s queries | 55.47 ms mean, 47.76 ms median, 81.93 ms p90. |
 | Does the LFM3 realtime transport work? | One public example WAV through `/v1/realtime` | Interleaved text and 24 kHz speech; 0.68 s first audio and 5.04 s reply on one warm local run. |
@@ -311,8 +311,9 @@ snapshots above. Methods and limits are in [evaluation](EVALUATION.md).
 The floor figures are policy/timing diagnostics. The EOT figures are
 per-pause observations on public English conversational audio, not per-turn or
 real-device acceptance. The LFM3 figure is a single smoke test, not a latency
-benchmark. The mid-turn-pause false cancel is reduced but not eliminated; the
-optional sidecar and floor mode remain opt-in.
+benchmark. The mid-turn-pause false cancel is reduced but not eliminated. Smart
+Turn is enabled by default on the reversible LFM3 path, and the reversible floor
+is the shipped default; this diagnostic is not a live acceptance result.
 
 ## Local continuity after a context reset
 
@@ -371,15 +372,18 @@ or backchannel handling on a real device.
 
 ## Adjustable pause between turns
 
-### Default update (2026-11-06)
+### Default update (2026-11-06, historical)
 
-Turnwave now starts with the **Balanced** 800 ms pause instead of Quick 480 ms.
-Quick remains selectable; the setting is session-local and no persisted user
-preference is overwritten. This choice aims to reduce premature turn endings,
-not improve the transcription model itself, and adds 320 ms of nominal silence
-after finished speech. The earlier 400-row annotated pause screen below found
-105/850 mid-turn pauses crossing 800 ms versus 286/850 at 480 ms. Its limits
-remain important: those are annotations, not the app or real-device results.
+On 2026-11-06 the development build moved from Quick 480 ms to **Balanced**
+800 ms. That is no longer the shipped default: the current default is the
+**2000 ms** cap (with the 1100 ms Smart Turn commit floor), and 2000 is a
+selectable preset. Quick remains selectable; the setting is session-local and no
+persisted user preference is overwritten. The 800 ms choice aimed to reduce
+premature turn endings, not improve the transcription model itself, and adds
+320 ms of nominal silence after finished speech. The earlier 400-row annotated
+pause screen below found 105/850 mid-turn pauses crossing 800 ms versus 286/850
+at 480 ms. Its limits remain important: those are annotations, not the app or
+real-device results.
 
 We additionally replayed 20 clean read-speech recordings from the pinned
 `hf-internal-testing/librispeech_asr_dummy` revision
@@ -424,7 +428,7 @@ With `pandas` and a Parquet reader installed, reproduce against a local copy:
 python -m src.synth.fixed_pause_benchmark --dataset path/to/validation.parquet --limit 400 --out outputs/pause-presets.json
 ```
 
-The interface offers 480, 800 and 1,120 ms silence waits. In one CPU replay
+At the time of this replay the interface offered 480, 800 and 1,120 ms silence waits. In one CPU replay
 through the Silero frontend with echo processing disabled and no holdoff, the
 SAPI phrase “Hello, can you hear me clearly?” was trimmed to 100 ms around samples above 0.008 absolute
 amplitude, resulting in a 2.196 s clip. It was repeated with either 650 or
@@ -588,7 +592,7 @@ microphone capture, endpointing delays, or room acoustics.
 
 ## Adjustable pause between turns
 
-The interface offers 480, 800 and 1,120 ms silence waits. In one CPU replay
+At the time of this replay the interface offered 480, 800 and 1,120 ms silence waits. In one CPU replay
 through the Silero frontend with echo processing disabled and no holdoff, the
 SAPI phrase above was trimmed to 100 ms around samples above 0.008 absolute
 amplitude, resulting in a 2.196 s clip. It was repeated with either 650 or

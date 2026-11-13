@@ -16,7 +16,9 @@ python scripts/check_publication.py
 The worktree check includes tracked and nonignored untracked files. The default
 check reads staged Git blobs. These checks detect selected filenames, credentials
 and personal paths; manual content review is still needed. Ignoring or deleting
-a file does not remove copies from Git history or backups.
+a file does not remove copies from Git history or backups. Public documentation
+uses an exact allowlist: add a new `docs/*.md` page to both `.gitignore` and
+`PUBLIC_DOCS` in `scripts/check_publication.py` before linking it.
 
 ## Add a research asset
 
