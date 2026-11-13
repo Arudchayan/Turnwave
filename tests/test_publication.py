@@ -18,7 +18,8 @@ def test_private_files_are_rejected_even_when_tracked():
                  '.env', '.env.local', 'recording.wav', 'docs/AGENT_HANDOFF.md',
                  'checkpoints/model.bin', 'somewhere/Logs/diagnostic.json',
                  'transcripts/session.txt', 'saved/transcript.json', 'saved/transcript-1.csv', 'traces/run.txt',
-                 'saved/recordings/session.json', 'diagnostics.jsonl']:
+                 'saved/recordings/session.json', 'diagnostics.jsonl',
+                 '.playwright-mcp/page-snapshot.yml']:
         assert publication.inspect_file(name, b'private fixture')
 
 
@@ -28,7 +29,8 @@ def test_forced_private_files_are_rejected_from_the_index(tmp_path):
     ignore = Path(__file__).resolve().parents[1] / '.gitignore'
     (tmp_path / '.gitignore').write_bytes(ignore.read_bytes())
     names = ['checkpoints/model.bin', 'elsewhere/session.jsonl',
-             'transcripts/session.txt', 'saved/transcript.json']
+             'transcripts/session.txt', 'saved/transcript.json',
+             '.playwright-mcp/page-snapshot.yml']
     for name in names:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,8 +53,9 @@ def test_provider_pattern_flags_without_echoing_value():
 
 def test_public_source_and_docs_pass():
     for name in ['src/app.py', 'README.md', '.env.example', 'docs/PRIVACY.md',
-                 'docs/RESULTS.md', 'docs/EVALUATION.md', 'docs/THIRD_PARTY.md',
-                 'research/README.md', 'research/examples/README.md']:
+                 'docs/CONVERSATION.md', 'docs/RESULTS.md', 'docs/EVALUATION.md',
+                 'docs/THIRD_PARTY.md', 'research/README.md',
+                 'research/examples/README.md']:
         assert not publication.inspect_file(name, b'Public example with no credentials.')
 
 

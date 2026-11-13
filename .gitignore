@@ -37,12 +37,14 @@ transcript*.vtt
 # Internal reports remain on disk; public documentation is allowlisted.
 /docs/*
 !/docs/ARCHITECTURE.md
+!/docs/CONVERSATION.md
 !/docs/KNOWN_LIMITATIONS.md
 !/docs/PRIVACY.md
 !/docs/PUBLICATION.md
 !/docs/RECORDED_SESSIONS.md
 !/docs/RESULTS.md
 !/docs/EVALUATION.md
+!/docs/RESEARCH_ROADMAP.md
 !/docs/TESTING.md
 !/docs/THIRD_PARTY.md
 !/docs/assets/
@@ -78,6 +80,7 @@ transcript*.vtt
 venv/
 .pytest_cache/
 .ruff_cache/
+.playwright-mcp/
 .mypy_cache/
 .coverage
 htmlcov/

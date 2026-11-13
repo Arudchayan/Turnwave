@@ -21,9 +21,9 @@ from xml.etree import ElementTree
 
 
 PUBLIC_DOCS = {
-    'ARCHITECTURE.md', 'KNOWN_LIMITATIONS.md', 'PRIVACY.md',
-    'PUBLICATION.md', 'RECORDED_SESSIONS.md', 'RESULTS.md',
-    'EVALUATION.md', 'THIRD_PARTY.md', 'TESTING.md',
+    'ARCHITECTURE.md', 'CONVERSATION.md', 'KNOWN_LIMITATIONS.md',
+    'PRIVACY.md', 'PUBLICATION.md', 'RECORDED_SESSIONS.md', 'RESULTS.md',
+    'EVALUATION.md', 'RESEARCH_ROADMAP.md', 'THIRD_PARTY.md', 'TESTING.md',
 }
 PUBLIC_RESEARCH_DOCS = {
     'research/README.md', 'research/examples/README.md',
@@ -51,7 +51,8 @@ ASSET_MANIFEST_FIELDS = {
 }
 PRIVATE_ROOTS = {
     'outputs', 'data', 'models', '.slim', '.desloppify',
-    '.venv', '.venv-eval', 'public-release', 'checkpoints',
+    '.venv', '.venv-eval', '.playwright-mcp', 'public-release',
+    'checkpoints',
 }
 PRIVATE_DIRS = {'logs', 'transcripts', 'recordings', 'traces'}
 TRANSCRIPT_SUFFIXES = {'.json', '.txt', '.md', '.csv', '.srt', '.vtt'}
@@ -67,7 +68,7 @@ PATTERNS = {
     'literal credential assignment': re.compile(
         r'''(?i)(?:api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["'][^"'\r\n]{8,}["']'''),
     'personal absolute path': re.compile(
-        r'(?:[A-Z]:[\\/](?:Users|Repos)[\\/][\w.-]+|/home/[a-zA-Z0-9_.-]+/)'),
+        r'(?:[A-Z]:[\\/](?:Users|Repos)[\\/][^\\/\r\n"\']+|[\\/]mnt[\\/][a-z][\\/]Users[\\/][^\\/\r\n"\']+|/home/[a-zA-Z0-9_.-]+/)'),
 }
 SVG_FORBIDDEN = {
     'script': re.compile(r'<\s*script\b', re.IGNORECASE),

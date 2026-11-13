@@ -1,0 +1,215 @@
+# One-command Turnwave: keep the 2B model hot, use the fast LFM direct-audio
+# path, and open the loopback UI.
+#
+#   pwsh -File scripts/start_turnwave.ps1                 # fast LFM voice + direct persona
+#   pwsh -File scripts/start_turnwave.ps1 -Heretic        # Heretic 5-trial research candidate
+#   pwsh -File scripts/start_turnwave.ps1 -Strong         # classic abliterated strong candidate
+#   pwsh -File scripts/start_turnwave.ps1 -Jarvis         # deterministic tools/ASR, LFM voice
+#   pwsh -File scripts/start_turnwave.ps1 -JarvisVoice    # deterministic tools/ASR, Piper Alan
+#   pwsh -File scripts/start_turnwave.ps1 -NoServer       # app only
+#   pwsh -File scripts/start_turnwave.ps1 -ContextSize 1536
+param(
+    [switch]$NoServer,
+    [switch]$Jarvis,
+    [switch]$JarvisVoice,
+    [switch]$Heretic,
+    [switch]$Strong,
+    [ValidateSet(1024, 1280, 1536)][int]$ContextSize = 1280
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+
+function ConvertTo-WslPath {
+    param([Parameter(Mandatory)][string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full -match '^([A-Za-z]):\\(.*)$') {
+        return "/mnt/$($Matches[1].ToLowerInvariant())/$($Matches[2] -replace '\\', '/')"
+    }
+    throw "Cannot map '$Path' to a WSL path; use a local drive checkout for the WSL launcher."
+}
+$wslLauncher = "$(ConvertTo-WslPath $repo)/scripts/start_lfm3_product.sh"
+$voicePort = if ($env:LOCALVOICE_LFM3_PORT) { [int]$env:LOCALVOICE_LFM3_PORT } else { 8090 }
+$env:LOCALVOICE_LFM3_PORT = [string]$voicePort
+$health = "http://127.0.0.1:$voicePort/health"
+
+# The HTTP LFM3 client hardcodes its instructions, so the fast direct-audio
+# path gets the JARVIS persona through the documented realtime-client hook.
+# -Jarvis/-JarvisVoice switch back to HTTP because the deterministic tools/ASR
+# path needs LFM3Client methods (asr_text/tts/chat_text).
+$jarvisPrompt = 'You are JARVIS, Tony Stark''s calm, dry British AI butler. Address Tony as ''sir'' in every reply. Use one or two short sentences. Begin every reply with a brief opening clause of at most six words, then answer. Be precise and understated, never obsequious, and never mention being a language model. Keep continuity with the recent conversation and stop when the answer is complete.'
+$jarvisMode = [bool]($Jarvis -or $JarvisVoice)
+if (-not $PSBoundParameters.ContainsKey('ContextSize')) {
+    # 1280 is the 4 GB product default for both paths. 1536 is the validated
+    # direct-audio context for machines with headroom. 1024 is debug-only: the
+    # measured peak was higher than 1280 and it was stopped at 19/20 turns.
+    $ContextSize = 1280
+}
+$modeLabel = if ($JarvisVoice) {
+    'JARVIS tools/ASR + Piper Alan'
+} elseif ($Jarvis) {
+    'JARVIS tools/ASR + LFM3 voice'
+} elseif ($Strong) {
+    'LFM3 direct audio [Abliterated Strong]'
+} elseif ($Heretic) {
+    'LFM3 direct audio [Heretic research candidate]'
+} else {
+    'LFM3 direct audio'
+}
+if ($Strong) {
+    $env:LOCALVOICE_LFM3_VARIANT = 'research'
+    $env:LOCALVOICE_LFM3_RESEARCH_MODEL = "$(ConvertTo-WslPath $repo)/models/LFM3-Omni-2B-abliterated-strong/strong-q4.gguf"
+    $env:LOCALVOICE_LFM3_RESEARCH_PROJECTOR = "$(ConvertTo-WslPath $repo)/models/LFM3-Omni-2B-GGUF/mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+    $env:LOCALVOICE_DEFAULT_VOICE_MODEL = 'strong'
+} elseif ($Heretic) {
+    $env:LOCALVOICE_LFM3_VARIANT = 'research'
+    $env:LOCALVOICE_LFM3_RESEARCH_MODEL = "$(ConvertTo-WslPath $repo)/models/LFM3-Omni-2B-research-study/research-q4.gguf"
+    $env:LOCALVOICE_LFM3_RESEARCH_PROJECTOR = "$(ConvertTo-WslPath $repo)/models/LFM3-Omni-2B-GGUF/mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+    $env:LOCALVOICE_DEFAULT_VOICE_MODEL = 'research'
+} else {
+    $env:LOCALVOICE_LFM3_VARIANT = 'standard'
+    $env:LOCALVOICE_DEFAULT_VOICE_MODEL = 'standard'
+}
+
+$env:LOCALVOICE_BACKEND = 'lfm3'
+$env:LOCALVOICE_TRANSPORT = if ($jarvisMode) { 'http' } else { 'realtime' }
+$env:LOCALVOICE_SERVER = "http://127.0.0.1:$voicePort"
+$env:LOCALVOICE_REALTIME = "ws://127.0.0.1:$voicePort/v1/realtime"
+$env:LOCALVOICE_FLOOR_MODE = 'reversible'
+$env:LOCALVOICE_EOT_MODEL = 'smart-turn'
+$env:LOCALVOICE_EOT_TIMEOUT_MS = '2000'
+# 1100 ms clears the measured 560-980 ms sentence-pause band; 600 ms did not.
+$env:LOCALVOICE_EOT_FIRST_QUERY_MS = '1100'
+$env:LOCALVOICE_EOT_MIN_COMMIT_MS = '1100'
+$env:LOCALVOICE_EOT_FIRST_THRESHOLD = '0.95'
+$env:LOCALVOICE_EOT_THRESHOLD = '0.90'
+$env:LOCALVOICE_CONTEXT_TURNS = '8'
+$env:LOCALVOICE_CONTEXT_SIZE = [string]$ContextSize
+# The measured 4 GB profile keeps the multimodal projector in host memory.
+# Without MMOFFLOAD=0 the model plus projector can exceed the 4 GB card.
+$env:MMOFFLOAD = '0'
+# WSL does not inherit arbitrary Windows environment variables. Share the
+# context size and projector-offload switch so -ContextSize and the measured
+# 4 GB profile reach the server.
+$wslEnv = @($env:WSLENV -split ':' | Where-Object { $_ })
+foreach ($name in @('LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD', 'LOCALVOICE_LFM3_PORT', 'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_RESEARCH_MODEL', 'LOCALVOICE_LFM3_RESEARCH_PROJECTOR')) {
+    if ($wslEnv -notcontains $name) {
+        $wslEnv += $name
+    }
+}
+$env:WSLENV = $wslEnv -join ':'
+if (-not $env:LOCALVOICE_START_MUTED) {
+    $env:LOCALVOICE_START_MUTED = '1'
+}
+$env:LOCALVOICE_KV_TYPE = 'q8_0'
+$env:LOCALVOICE_FLASH_ATTN = 'on'
+$env:LOCALVOICE_PARALLEL = '1'
+$env:LOCALVOICE_PREBUFFER_MS = '300'
+$env:LOCALVOICE_TEMP = '0'
+
+# This launcher owns the local voice backend; do not inherit cloud-agent or
+# split-ASR settings from the parent shell.
+Remove-Item Env:LOCALVOICE_AGENT -ErrorAction SilentlyContinue
+Remove-Item Env:LOCALVOICE_ASR_SERVER -ErrorAction SilentlyContinue
+Remove-Item Env:LOCALVOICE_LFM3_RESEARCH_SERVER -ErrorAction SilentlyContinue
+
+$env:LOCALVOICE_JARVIS = if ($jarvisMode) { '1' } else { '0' }
+$env:LOCALVOICE_TTS = if ($JarvisVoice) { 'piper' } else { 'lfm' }
+# LFM's own voice does not force the tool path (the direct-audio path is the
+# fast default). -Jarvis/-JarvisVoice must opt in explicitly or tools never run.
+if ($jarvisMode) {
+    $env:LOCALVOICE_JARVIS_TOOLS = '1'
+} else {
+    Remove-Item Env:LOCALVOICE_JARVIS_TOOLS -ErrorAction SilentlyContinue
+    Remove-Item Env:LOCALVOICE_JARVIS_ASR -ErrorAction SilentlyContinue
+    Remove-Item Env:LOCALVOICE_JARVIS_ROUTING -ErrorAction SilentlyContinue
+}
+# LFM3 /tts has no speaker conditioning. These are the closest supported
+# controls: a male voice and British English, not a clone of the realtime voice.
+$env:LOCALVOICE_VOICE = 'male'
+$env:LOCALVOICE_TTS_LANG = 'en-gb'
+# A fixed seed makes repeat /tts requests more consistent. An explicit caller
+# seed still wins.
+if (-not $env:LOCALVOICE_TTS_SEED) {
+    $env:LOCALVOICE_TTS_SEED = '20261109'
+}
+if ($jarvisMode) {
+    # app.py applies JARVIS_PROMPT itself in tools/ASR mode.
+    Remove-Item Env:LOCALVOICE_CHAT_SYSTEM -ErrorAction SilentlyContinue
+} elseif ($Heretic -or $Strong) {
+    # Direct neutral prompt without mandatory butler persona
+    $env:LOCALVOICE_CHAT_SYSTEM = 'Respond with interleaved text and audio. Answer appropriately to the question and context: provide rich, detailed answers and stories when requested, and concise answers when asked for quick facts. Follow the user''s instructions exactly.'
+} else {
+    Remove-Item Env:LOCALVOICE_CHAT_SYSTEM -ErrorAction SilentlyContinue
+}
+if (-not $env:LOCALVOICE_MAX_OUTPUT_TOKENS) {
+    $env:LOCALVOICE_MAX_OUTPUT_TOKENS = '1024'
+}
+# Honor a caller-supplied environment for Piper/Kokoro packages. The fallback
+# is the repository's dedicated Kokoro environment; the launcher itself still
+# selects only LFM3 or Piper.
+if (-not $env:LOCALVOICE_TTS_SITE) {
+    $env:LOCALVOICE_TTS_SITE = "$repo\.venv-kokoro\Lib\site-packages"
+}
+$env:LOCALVOICE_PIPER_MODEL = "$repo\models\piper\en_GB-alan-medium.onnx"
+# Optional paths for a direct `python src/app.py` launch. This launcher pins the
+# voice to LFM or Piper and does not select Kokoro.
+$env:LOCALVOICE_KOKORO_MODEL = "$repo\models\kokoro\kokoro-v1.0.onnx"
+$env:LOCALVOICE_KOKORO_VOICES = "$repo\models\kokoro\voices-v1.0.bin"
+
+if ($JarvisVoice) {
+    $piperConfig = "$($env:LOCALVOICE_PIPER_MODEL).json"
+    if (-not (Test-Path -LiteralPath $env:LOCALVOICE_PIPER_MODEL) -or
+        -not (Test-Path -LiteralPath $piperConfig)) {
+        throw "Piper voice model or config not found: $($env:LOCALVOICE_PIPER_MODEL) and $piperConfig"
+    }
+}
+
+function Test-VoiceServer {
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri $health -TimeoutSec 2
+        return $response.StatusCode -eq 200
+    } catch {
+        return $false
+    }
+}
+
+$outputs = Join-Path $repo 'outputs'
+New-Item -ItemType Directory -Force -Path $outputs | Out-Null
+
+Write-Host "Voice mode: $modeLabel; server context: $ContextSize tokens."
+if (-not $NoServer -and -not (Test-VoiceServer)) {
+    Write-Host 'Starting the local LFM3-Omni-2B server...'
+    # Quote the derived Linux path so checkouts with spaces still work.
+    $wslArguments = "-d Ubuntu bash `"$wslLauncher`""
+    $server = Start-Process -FilePath 'wsl' -ArgumentList $wslArguments `
+      -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $outputs 'turnwave-server.log') `
+      -RedirectStandardError (Join-Path $outputs 'turnwave-server.err')
+    $ready = $false
+    for ($i = 0; $i -lt 90; $i++) {
+        Start-Sleep -Seconds 2
+        if (Test-VoiceServer) { $ready = $true; break }
+        if ($server.HasExited) { break }
+    }
+    if (-not $ready) {
+        throw "The voice server did not become healthy. See outputs\turnwave-server.err"
+    }
+    Write-Host 'Voice server ready.'
+} elseif (Test-VoiceServer) {
+    Write-Host "Reusing the already-running voice server; its loaded context is unchanged (restart it to apply $ContextSize tokens)."
+}
+
+$gpu = & nvidia-smi --query-gpu=memory.used,memory.free,temperature.gpu --format=csv,noheader 2>$null
+if ($gpu) {
+    Write-Host ("GPU: " + $gpu)
+    $free = [int](($gpu -split ',')[1].Trim() -replace ' MiB','')
+    if ($free -lt 800) {
+        Write-Warning 'Only a small amount of VRAM is free. Close other GPU apps if the conversation stutters.'
+    }
+}
+
+Set-Location $repo
+$uiPort = if ($env:LOCALVOICE_UI_PORT) { $env:LOCALVOICE_UI_PORT } else { '8100' }
+$env:LOCALVOICE_UI_PORT = $uiPort
+Write-Host "Turnwave UI: http://127.0.0.1:$uiPort/"
+Write-Host 'Press Ctrl+C to stop the app. The voice server stays hot.'
+python src/app.py

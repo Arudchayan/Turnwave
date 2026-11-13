@@ -8,6 +8,7 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'src/server_lfm3_windows.ps1'
+START_SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/start_turnwave.ps1'
 
 
 @pytest.fixture
@@ -16,6 +17,42 @@ def powershell():
     if executable is None:
         pytest.skip('PowerShell is not installed')
     return executable
+
+
+def test_start_launcher_derives_paths_and_pins_the_4gb_config():
+    text = START_SCRIPT.read_text(encoding='utf-8')
+    assert '$PSScriptRoot' in text
+    assert '/mnt/e/Repos' not in text
+    assert '$(ConvertTo-WslPath $repo)/scripts/start_lfm3_product.sh' in text
+    assert "$env:MMOFFLOAD = '0'" in text
+    assert "$env:LOCALVOICE_CONTEXT_SIZE = [string]$ContextSize" in text
+    assert "'LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD'" in text
+
+
+def test_start_launcher_keeps_jarvis_tools_opt_in_and_piper_explicit():
+    text = START_SCRIPT.read_text(encoding='utf-8')
+    assert "$env:LOCALVOICE_JARVIS_TOOLS = '1'" in text
+    assert "$env:LOCALVOICE_TTS = if ($JarvisVoice) { 'piper' } else { 'lfm' }" in text
+    assert "$env:LOCALVOICE_TTS = 'kokoro'" not in text
+
+
+def test_start_launcher_honors_an_existing_tts_site():
+    text = START_SCRIPT.read_text(encoding='utf-8')
+    assert 'if (-not $env:LOCALVOICE_TTS_SITE) {' in text
+    assert "$env:LOCALVOICE_TTS_SITE = \"$repo\\.venv-kokoro\\Lib\\site-packages\"" in text
+
+
+def test_start_launcher_has_valid_powershell_syntax(powershell):
+    path = str(START_SCRIPT).replace("'", "''")
+    command = (
+        "$tokens = $null; $errors = $null; "
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{path}', "
+        "[ref]$tokens, [ref]$errors) | Out-Null; "
+        "if ($errors.Count) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+    )
+    result = subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', command],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 def test_custom_research_model_requires_explicit_projector(powershell, tmp_path):
