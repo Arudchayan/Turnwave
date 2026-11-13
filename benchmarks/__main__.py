@@ -1,0 +1,8 @@
+"""
+Main entry point for benchmarks package.
+"""
+
+from benchmarks.runner import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -16,10 +16,16 @@ import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src'))
 from duplex import DuplexFrontend
-from floor import HARD, REVERSIBLE, FloorPolicy
+from floor import (DEFAULT_BACKCHANNEL_MS, DEFAULT_FLOOR_CONFIRM_MS, HARD,
+                   REVERSIBLE, FloorPolicy)
 
 STEP = .02
 FAR_RATE = 24000
+BACKCHANNEL_MS = int(DEFAULT_BACKCHANNEL_MS)
+FLOOR_CONFIRM_MS = int(DEFAULT_FLOOR_CONFIRM_MS)
+# The app constructs DuplexFrontend(end_silence_ms=800).
+ENDPOINT_MS = 800
+LIMITATION_CASES = {'mid_pause'}
 
 
 def read_wav(path):
@@ -82,12 +88,15 @@ def build_case(kind, far, near):
     echo[delay:] = far_track[:-delay] * .45
     near_track = np.zeros(samples, np.float32)
     if kind in ('backchannel', 'floor_take', 'mid_pause'):
-        length = {'backchannel': .22, 'floor_take': .9, 'mid_pause': .4}[kind]
+        # The shipped 450 ms backchannel / 500 ms confirm policy needs a prefix
+        # at least as long as the confirmation floor before a mid-pause can
+        # exercise the known EOT limitation.
+        length = {'backchannel': .22, 'floor_take': .9, 'mid_pause': .7}[kind]
         begin = round(near_start * 16000)
         piece = near[:round(length * 16000)]
         near_track[begin:begin + len(piece)] = piece
         if kind == 'mid_pause':
-            second = round((near_start + .4 + .5) * 16000)
+            second = round((near_start + .7 + .5) * 16000)
             piece2 = near[round(.5 * 16000):round(.5 * 16000) + round(.4 * 16000)]
             near_track[second:second + len(piece2)] = piece2
     mic = far_track + echo + near_track
@@ -98,9 +107,10 @@ def build_case(kind, far, near):
 
 
 def run_case(kind, mode, far, near):
-    front = DuplexFrontend(aec=True, holdoff_s=0)
+    front = DuplexFrontend(aec=True, holdoff_s=0, end_silence_ms=ENDPOINT_MS)
     front.set_delay(80)
-    policy = FloorPolicy(mode=mode)
+    policy = FloorPolicy(mode=mode, backchannel_max_ms=BACKCHANNEL_MS,
+                         floor_confirm_ms=FLOOR_CONFIRM_MS)
     mic, far_track, near_track = build_case(kind, far, near)
     actions = []
     started = False
@@ -162,11 +172,13 @@ def main():
         for kind in cases:
             rows.append(run_case(kind, mode, far, near))
     expected_cancel = {'echo_only': False, 'backchannel': False,
-                       'floor_take': True, 'mid_pause': True}
+                       'floor_take': True, 'mid_pause': False}
     for row in rows:
         row['expected_cancel'] = expected_cancel[row['id']]
         row['false_cancel'] = bool(row['cancelled'] and not row['expected_cancel'])
         row['missed'] = bool(row['expected_cancel'] and not row['cancelled'])
+        row['limitation'] = ('known EOT limitation'
+                             if row['id'] in LIMITATION_CASES else None)
     summary = {}
     for mode in (HARD, REVERSIBLE):
         subset = [row for row in rows if row['mode'] == mode]
@@ -177,18 +189,29 @@ def main():
             resumed=sum(row['resumed'] for row in subset),
             cancelled=sum(row['cancelled'] for row in subset),
             false_cancels=sum(row['false_cancel'] for row in subset),
+            known_limitation_false_cancels=sum(
+                row['false_cancel'] and row['limitation'] == 'known EOT limitation'
+                for row in subset),
             missed=sum(row['missed'] for row in subset),
         )
+        summary[mode]['non_limitation_false_cancels'] = (
+            summary[mode]['false_cancels']
+            - summary[mode]['known_limitation_false_cancels'])
     report = dict(
         schema_version=1,
         evidence_class='offline acoustic stress replay; public human near-end + generated far-end + synthetic echo',
         near_source=near_source,
         step_ms=20,
+        backchannel_ms=BACKCHANNEL_MS,
+        floor_confirm_ms=FLOOR_CONFIRM_MS,
+        endpoint_ms=ENDPOINT_MS,
         cases=rows,
         summary=summary,
         limits=('One speaker/model voice pair, synthetic echo, no real room, '
-                'microphone, speaker or live model. Mid-pause is a known EOT '
-                'limitation. Not a room acceptance test.'),
+                'microphone, speaker or live model. The shipped 450/500 ms '
+                'policy is used; the 700 ms mid-pause prefix is a known EOT '
+                'limitation and is reported separately. Not a room acceptance '
+                'test.'),
     )
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

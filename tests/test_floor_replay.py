@@ -29,9 +29,20 @@ def test_reversible_still_commits_a_sustained_floor_take():
 
 
 def test_mid_pause_is_reported_as_a_known_limitation_not_hidden():
-    case = row('mid-pause-400', REVERSIBLE)
+    # The shipped 500 ms confirm floor means a 400 ms prefix is now preserved
+    # as a backchannel; the known limitation needs a prefix that reaches the
+    # floor before the pause.
+    case = row('mid-pause-700', REVERSIBLE)
     assert case['false_cancel']
     assert case['limitation'] == 'known EOT limitation'
+    assert case['cancel_from_speech_ms'] >= 500
+
+
+def test_short_command_below_the_backchannel_window_is_reported_as_a_miss():
+    case = row('command-300', REVERSIBLE)
+    assert case['missed_cancel'] and not case['cancelled']
+    assert case['documented_tradeoff']
+    assert case['documented_tradeoff_missed_cancel']
 
 
 def test_summary_accepts_the_candidate_on_the_frozen_cases():
@@ -41,4 +52,9 @@ def test_summary_accepts_the_candidate_on_the_frozen_cases():
     assert summary['decision'] == 'candidate for real-device A/B'
     assert summary['non_limitation_false_cancels']['reversible'] < \
         summary['non_limitation_false_cancels']['hard']
-    assert summary['reversible']['missed_cancels'] == 0
+    # The documented 300 ms command miss stays visible rather than being
+    # relabelled as success or removed from the frozen cases.
+    assert summary['reversible']['missed_cancels'] == 1
+    assert summary['reversible']['documented_tradeoff_missed_cancels'] == 1
+    assert summary['reversible']['unexpected_missed_cancels'] == 0
+    assert summary['documented_tradeoffs']['short_command_below_backchannel'] == 1

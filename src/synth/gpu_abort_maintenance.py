@@ -120,8 +120,11 @@ print(json.dumps(record))
     stopped_ui=False;stopped_native=False
     try:
         if not idle(state()):raise RuntimeError('App changed before maintenance')
-        ps=f'''$p=Get-CimInstance Win32_Process -Filter "ProcessId={ui_pid}"
-if (!$p -or $p.ExecutablePath -ne 'C:\\Python312\\python.exe' -or $p.CommandLine -notin @('\"C:\\Python312\\python.exe\" -u src/app.py','C:\\Python312\\python.exe -u src/app.py')) {{ throw 'Unexpected app process' }}
+        python_exe=str(Path(sys.executable)).replace("'","''")
+        ps=f'''$exe='{python_exe}'
+$p=Get-CimInstance Win32_Process -Filter "ProcessId={ui_pid}"
+$expected=@('"' + $exe + '" -u src/app.py',$exe + ' -u src/app.py')
+if (!$p -or $p.ExecutablePath -ne $exe -or $p.CommandLine -notin $expected) {{ throw 'Unexpected app process' }}
 $listener=Get-NetTCPConnection -State Listen -LocalPort 8000
 if ($listener.OwningProcess -ne {ui_pid}) {{ throw 'Unexpected UI listener' }}
 Stop-Process -Id {ui_pid} -ErrorAction Stop

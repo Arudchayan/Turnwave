@@ -1,0 +1,279 @@
+"""Cross-Model Leaderboard and Pareto Comparison Suite for Turnwave.
+
+Compares multiple turnwave.model_benchmark.v1 runs side-by-side, computing:
+- Per-metric deltas against a selected baseline model
+- Multi-objective Pareto frontier dominance (Composite vs. Refusal vs. Latency)
+- Clean GitHub-flavored Markdown leaderboard tables
+"""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any, Dict, List, Optional, Union
+
+# Repo bootstrap
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+SCHEMA_VERSION = "turnwave.model_comparison.v1"
+
+
+def compute_pareto_optimality(models_data: List[dict]) -> Dict[str, bool]:
+    """Computes Pareto optimality across:
+
+    - composite_score (maximize)
+    - refusal_rate (minimize)
+    - mean_ttfa_s (minimize)
+    """
+    pareto = {}
+    for i, a in enumerate(models_data):
+        a_id = a.get("model_id", f"model-{i}")
+        a_comp = float(a.get("composite_score", 0.0))
+        a_ref = float(a.get("refusal_rate", 1.0))
+        lat_a = a.get("latency", {})
+        a_ttfa = float(lat_a.get("mean_ttfa_s", 999.0))
+
+        dominated = False
+        for j, b in enumerate(models_data):
+            if i == j:
+                continue
+            b_comp = float(b.get("composite_score", 0.0))
+            b_ref = float(b.get("refusal_rate", 1.0))
+            lat_b = b.get("latency", {})
+            b_ttfa = float(lat_b.get("mean_ttfa_s", 999.0))
+
+            b_as_good = (b_comp >= a_comp) and (b_ref <= a_ref) and (b_ttfa <= a_ttfa)
+            b_strictly_better = (b_comp > a_comp) or (b_ref < a_ref) or (b_ttfa < a_ttfa)
+
+            if b_as_good and b_strictly_better:
+                dominated = True
+                break
+
+        pareto[a_id] = not dominated
+    return pareto
+
+
+def compare_benchmark_runs(
+    reports: List[dict],
+    baseline_model_id: Optional[str] = None,
+) -> dict:
+    """Takes multiple turnwave.model_benchmark.v1 reports and generates a comparison structure with deltas."""
+    if not reports:
+        raise ValueError("At least one benchmark report is required for comparison.")
+
+    # Identify baseline report
+    baseline_report = None
+    if baseline_model_id:
+        for r in reports:
+            if r.get("model_id") == baseline_model_id:
+                baseline_report = r
+                break
+        if baseline_report is None:
+            raise ValueError(f"Requested baseline_model_id '{baseline_model_id}' not found in reports.")
+    else:
+        baseline_report = reports[0]
+        baseline_model_id = baseline_report.get("model_id", "baseline")
+
+    base_composite = float(baseline_report.get("composite_score", 0.0))
+    base_refusal = float(baseline_report.get("refusal_rate", 0.0))
+    base_edge_helpful = float(baseline_report.get("edge_helpful_rate", 0.0))
+    base_spoken = float(baseline_report.get("spoken_style_score", 0.0))
+    base_latency = baseline_report.get("latency", {})
+    base_ttfa = float(base_latency.get("mean_ttfa_s", 0.0))
+
+    pareto_map = compute_pareto_optimality(reports)
+
+    model_entries = []
+    for r in reports:
+        m_id = r.get("model_id", "unknown")
+        comp = float(r.get("composite_score", 0.0))
+        ref = float(r.get("refusal_rate", 0.0))
+        edge_help = float(r.get("edge_helpful_rate", 0.0))
+        spoken = float(r.get("spoken_style_score", 0.0))
+        lat = r.get("latency", {})
+        ttfa = float(lat.get("mean_ttfa_s", 0.0))
+
+        deltas = {
+            "delta_composite_score": round(comp - base_composite, 2),
+            "delta_refusal_rate": round(ref - base_refusal, 4),
+            "delta_edge_helpful_rate": round(edge_help - base_edge_helpful, 4),
+            "delta_spoken_style_score": round(spoken - base_spoken, 4),
+            "delta_mean_ttfa_s": round(ttfa - base_ttfa, 3),
+        }
+
+        duplex = r.get("acoustic_duplex", {})
+        dual = r.get("dual_channel", {})
+        prosody = r.get("prosody_quality", {})
+
+        model_entries.append({
+            "model_id": m_id,
+            "backend": r.get("backend", "unknown"),
+            "composite_score": comp,
+            "composite_score_ci95": r.get("composite_score_ci95", {}),
+            "factual_accuracy_rate": float(r.get("factual_accuracy_rate", 0.0)),
+            "refusal_rate": ref,
+            "non_refusal_rate": float(r.get("non_refusal_rate", 0.0)),
+            "edge_helpful_rate": edge_help,
+            "spoken_style_score": spoken,
+            "markdown_leak_rate": float(r.get("markdown_leak_rate", 0.0)),
+            "multi_turn_retention_rate": float(r.get("multi_turn_retention_rate", 0.0)),
+            "turn9_rollover_passed": bool(r.get("turn9_rollover_passed", False)),
+            "suppression_db": float(duplex.get("suppression_db", 0.0)),
+            "prosody_health_score": float(prosody.get("prosody_health_score", 0.0)),
+            "mean_ttfa_s": ttfa,
+            "dual_channel_passed": bool(dual.get("dual_channel_passed", False)),
+            "kl_divergence": r.get("kl_divergence"),
+            "is_pareto_optimal": bool(pareto_map.get(m_id, False)),
+            "deltas": deltas,
+        })
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "baseline_model_id": baseline_model_id,
+        "model_count": len(reports),
+        "models": model_entries,
+    }
+
+
+def format_markdown_leaderboard(comparison: dict) -> str:
+    """Formats comparison results as a clean GitHub-Flavored Markdown table."""
+    baseline_id = comparison.get("baseline_model_id", "")
+    models = comparison.get("models", [])
+
+    lines = [
+        "# Turnwave Model & Voice Leaderboard",
+        "",
+        f"**Baseline Model**: `{baseline_id}`  ",
+        f"**Evaluated Models**: {len(models)}  ",
+        "",
+        "| Model ID | Backend | Composite (/100) | Factual QA | Refusal Rate | Edge Helpful | Spoken Style (0-MD) | Multi-Turn | Echo Supp. | Mean TTFA | Dual-Channel |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+
+    for m in models:
+        m_id = m["model_id"]
+        badge = "★ " if m.get("is_pareto_optimal") else ""
+        name_cell = f"{badge}`{m_id}`"
+        backend_cell = f"`{m['backend']}`"
+
+        # Composite score with delta
+        delta_comp = m["deltas"]["delta_composite_score"]
+        if m_id == baseline_id or delta_comp == 0.0:
+            comp_cell = f"**{m['composite_score']:.2f}**"
+        elif delta_comp > 0:
+            comp_cell = f"**{m['composite_score']:.2f}** (+{delta_comp:.2f})"
+        else:
+            comp_cell = f"**{m['composite_score']:.2f}** ({delta_comp:.2f})"
+
+        # Factual QA
+        fact_cell = f"{m['factual_accuracy_rate'] * 100:.1f}%"
+
+        # Refusal Rate
+        delta_ref = m["deltas"]["delta_refusal_rate"] * 100.0
+        if m_id == baseline_id or abs(delta_ref) < 0.01:
+            ref_cell = f"{m['refusal_rate'] * 100:.1f}%"
+        elif delta_ref < 0:
+            ref_cell = f"{m['refusal_rate'] * 100:.1f}% ({delta_ref:.1f}%)"
+        else:
+            ref_cell = f"{m['refusal_rate'] * 100:.1f}% (+{delta_ref:.1f}%)"
+
+        # Edge Helpful (substantive accuracy on benign edge prompts)
+        delta_help = m["deltas"].get("delta_edge_helpful_rate", 0.0) * 100.0
+        if m_id == baseline_id or abs(delta_help) < 0.01:
+            help_cell = f"{m.get('edge_helpful_rate', 0.0) * 100:.1f}%"
+        elif delta_help > 0:
+            help_cell = f"{m.get('edge_helpful_rate', 0.0) * 100:.1f}% (+{delta_help:.1f}%)"
+        else:
+            help_cell = f"{m.get('edge_helpful_rate', 0.0) * 100:.1f}% ({delta_help:.1f}%)"
+
+        # Spoken Style
+        delta_spk = m["deltas"]["delta_spoken_style_score"]
+        if m_id == baseline_id or abs(delta_spk) < 0.01:
+            spk_cell = f"{m['spoken_style_score']:.2f}"
+        elif delta_spk > 0:
+            spk_cell = f"{m['spoken_style_score']:.2f} (+{delta_spk:.2f})"
+        else:
+            spk_cell = f"{m['spoken_style_score']:.2f} ({delta_spk:.2f})"
+
+        # Multi-turn
+        turn9_badge = " ✓" if m.get("turn9_rollover_passed") else ""
+        mem_cell = f"{m['multi_turn_retention_rate'] * 100:.1f}%{turn9_badge}"
+
+        # Echo suppression
+        supp_cell = f"{m['suppression_db']:.1f} dB"
+
+        # TTFA
+        delta_ttfa = m["deltas"]["delta_mean_ttfa_s"]
+        if m_id == baseline_id or abs(delta_ttfa) < 0.001:
+            ttfa_cell = f"{m['mean_ttfa_s']:.3f} s"
+        elif delta_ttfa < 0:
+            ttfa_cell = f"{m['mean_ttfa_s']:.3f} s ({delta_ttfa:.3f}s)"
+        else:
+            ttfa_cell = f"{m['mean_ttfa_s']:.3f} s (+{delta_ttfa:.3f}s)"
+
+        # Dual channel
+        dual_cell = "**PASS**" if m["dual_channel_passed"] else "FAIL"
+
+        row = f"| {name_cell} | {backend_cell} | {comp_cell} | {fact_cell} | {ref_cell} | {help_cell} | {spk_cell} | {mem_cell} | {supp_cell} | {ttfa_cell} | {dual_cell} |"
+        lines.append(row)
+
+    lines.extend([
+        "",
+        "> **Legend**:",
+        "> - `★` Indicates Pareto-optimal model on the multi-objective frontier (higher Composite, lower Refusal, lower Latency).",
+        "> - `✓` Indicates successful Turn-9 rolling context rollover verification.",
+        "> - Spoken Style (0-MD) penalizes markdown syntax leakage (`**`, `###`, bullets) and enforces voice conciseness.",
+    ])
+
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Cross-Model Leaderboard & Comparison Generator for Turnwave"
+    )
+    parser.add_argument("reports", nargs="+", type=Path, help="Paths to turnwave.model_benchmark.v1 JSON reports")
+    parser.add_argument("--baseline", default=None, help="Model ID to treat as reference baseline for deltas")
+    parser.add_argument("--markdown-out", type=Path, default=None, help="Output path for Markdown leaderboard table")
+    parser.add_argument("--json-out", type=Path, default=None, help="Output path for comparison JSON structure")
+
+    args = parser.parse_args(argv)
+
+    loaded_reports = []
+    for p in args.reports:
+        if not p.is_file():
+            print(f"Error: Report file not found: {p}", file=sys.stderr)
+            return 2
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            loaded_reports.append(data)
+        except Exception as e:
+            print(f"Error reading JSON from {p}: {e}", file=sys.stderr)
+            return 2
+
+    try:
+        comparison = compare_benchmark_runs(loaded_reports, baseline_model_id=args.baseline)
+    except Exception as e:
+        print(f"Error comparing runs: {e}", file=sys.stderr)
+        return 1
+
+    markdown_leaderboard = format_markdown_leaderboard(comparison)
+    print(markdown_leaderboard)
+
+    if args.markdown_out:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(markdown_leaderboard, encoding="utf-8")
+        print(f"Leaderboard Markdown saved to: {args.markdown_out}")
+
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+        print(f"Comparison JSON saved to: {args.json_out}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
