@@ -101,7 +101,7 @@ None of these weights exist any more. Only the recipes survive.
 | Phase 0 scripts (`speech_out_agreement.py`, `realtime_thermal_soak.py`, `vram_breakdown.py`) | Not written |
 | Phase 1 scripts (`heretic_replay_trials.py`, `apply_heretic_delta.py`) | Not written |
 | Tensor integrity gate in `scripts/colab_heretic_pipeline.py` | **Broken.** Classifies the speech decoder (`model.depth_decoder`), `model.codebook_embedding` and `model.vision_tower` as backbone, and cannot hash `bfloat16` tensors. The Colab study's own check used a correct prefix test, so its result stands |
-| Refactor committed to git | No; most of it is untracked or staged without a commit |
+| Refactor committed to git | Done 2026-11-13: six commits on `feature/voice-agent-experience`, not pushed |
 | Test suite | 1,211 passed, 1 skipped |
 
 ---
