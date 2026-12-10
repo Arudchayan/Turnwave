@@ -257,3 +257,13 @@ def test_set_voice_params_passes_sampling_and_voice_to_tts(monkeypatch):
     assert captured['payload']['repeat_penalty'] == 1.08
     assert captured['payload']['voice'] == 'jarvis'
 
+
+
+def test_failed_reply_closes_session_even_without_error_text(monkeypatch):
+    sock = Socket(initial_events() + [{'type': 'error', 'error': {'message': ''}}])
+    monkeypatch.setattr('lfm3_client.websocket.create_connection', lambda *a, **k: sock)
+    client, turn = LFM3Client(), Turn()
+    client.chat_text('hello', turn, True)
+    assert turn.done.is_set() and not turn.cancel.is_set()
+    assert sock.closed and client._chat is None
+    assert not client.request_lock.locked()

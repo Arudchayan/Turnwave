@@ -165,6 +165,7 @@ class LFM3Client:
             return
         acquired = False
         response_pending = False
+        failed = False
         try:
             lock_started = time.perf_counter()
             acquired = self._acquire(turn)
@@ -248,6 +249,7 @@ class LFM3Client:
             if require_audio and not turn.cancel.is_set() and not turn.audio_samples:
                 raise RuntimeError('The voice server returned no audio.')
         except Exception as exc:
+            failed = True
             if not turn.cancel.is_set():
                 turn.error = str(exc)
         finally:
@@ -263,7 +265,8 @@ class LFM3Client:
                                 pass  # A disconnected socket still gets closed below.
                         self._close_chat()
                         turn.voice_setup_s['cancel_cleanup'] = time.perf_counter() - close_started
-                    elif turn.error:
+                    elif failed:
+                        # The error text may be empty; never reuse a failed session.
                         self._close_chat()
                 finally:
                     self.request_lock.release()
