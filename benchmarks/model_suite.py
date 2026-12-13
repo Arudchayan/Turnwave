@@ -227,16 +227,12 @@ def analyze_speech_waveform(samples: Union[np.ndarray, list], sample_rate: int =
     spectral_flatness = float(min(1.0, geom_mean / max(arith_mean, 1e-12)))
 
     # Voiced activity ratio in 20ms frames
-    frame_len = max(1, int(sample_rate * 0.02))
+    frame_len = min(n_samples, max(1, int(sample_rate * 0.02)))
     num_frames = n_samples // frame_len
-    if num_frames > 0:
-        frames = arr[: num_frames * frame_len].reshape(num_frames, frame_len)
-        frame_rms = np.sqrt(np.mean(frames ** 2, axis=1))
-        # Silence floor at -45 dBFS or 0.005 RMS
-        voiced_count = np.sum(frame_rms > 0.005)
-        voiced_activity_ratio = float(voiced_count / num_frames)
-    else:
-        voiced_activity_ratio = 1.0 if rms > 0.005 else 0.0
+    frames = arr[: num_frames * frame_len].reshape(num_frames, frame_len)
+    # Standard deviation is RMS after removing each frame's DC offset.
+    frame_ac_rms = np.std(frames, axis=1)
+    voiced_activity_ratio = float(np.mean(frame_ac_rms > 0.005))
 
     # Prosody health composite score (0..1)
     health = 1.0

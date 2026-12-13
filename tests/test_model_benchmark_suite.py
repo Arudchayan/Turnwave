@@ -395,7 +395,8 @@ def test_compare_rejects_mock_reports_by_default():
 
 def test_compare_measured_reports_not_marked_mock():
     r_mock = run_model_benchmark("m1", "mock-baseline", allow_mock=True)
-    measured = dict(r_mock, backend="lfm3", evidence_class="measured", model_id="m2")
+    measured = dict(r_mock, backend="lfm3", evidence_class="measured", model_id="m2",
+                    provenance={"dataset_sha256": "c" * 64})
     comp = compare_benchmark_runs([measured])
     assert comp["contains_mock"] is False
     assert "MOCK DATA" not in format_markdown_leaderboard(comp)

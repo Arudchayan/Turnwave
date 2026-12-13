@@ -96,6 +96,21 @@ def _safe_relative_path(name):
     return normalized if normalized == name else None
 
 
+def _json_has_personal_path(text):
+    # Keep every key and value, including duplicate keys that a dict would drop.
+    try:
+        pending = [json.loads(text, object_pairs_hook=list)]
+    except (ValueError, RecursionError):
+        return False
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif isinstance(value, str) and PATTERNS['personal absolute path'].search(value):
+            return True
+    return False
+
+
 def _text_findings(name, data):
     reasons = []
     try:
@@ -108,6 +123,8 @@ def _text_findings(name, data):
         for number, line in enumerate(text.splitlines(), 1):
             if pattern.search(line):
                 reasons.append(f'{label} at line {number}')
+    if PurePosixPath(name).suffix.lower() in {'.json', '.ipynb'} and _json_has_personal_path(text):
+        reasons.append('personal absolute path in decoded JSON string')
     return text, reasons
 
 

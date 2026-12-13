@@ -47,7 +47,7 @@ pwsh -File scripts/start_turnwave.ps1
 ```
 
 This starts the LFM3-Omni-2B server on `127.0.0.1:8090` if it is not already
-healthy, keeps it hot, and opens the app at <http://127.0.0.1:8100/>. Select
+healthy, keeps it hot, and starts the app. Open <http://127.0.0.1:8100/>, select
 your headset and unmute when ready. The default uses direct audio, LFM3's own
 voice, the reversible floor, Smart Turn with a 1100 ms first-query and commit
 floor and a 2.0 s cap, a 1280-token 4 GB context, `MMOFFLOAD=0` to keep the
@@ -69,8 +69,8 @@ pwsh -File scripts/start_turnwave.ps1 -ContextSize 1536
 Stop the app with Ctrl+C. The model server stays hot. On reuse, the launcher
 uses `python3` inside WSL Ubuntu to check the model and projector paths against
 the selected profile and checks `/v1/models`. If you change server-side settings (model, context size, sampling or the
-launcher itself), stop the WSL server first and rerun the launcher; app-side
-settings can be changed by restarting only `src/app.py`. The measured first
+launcher itself), stop the WSL server first and rerun the launcher. For app-only
+changes, rerun the launcher with `-NoServer` to reuse the product server. The measured first
 sound, VRAM, context and thermal behavior are in
 [docs/CONVERSATION.md](docs/CONVERSATION.md).
 
@@ -132,7 +132,7 @@ See [results](docs/RESULTS.md) for methods, per-case data and limitations.
 
 ## Prerequisites
 
-- Windows with working input/output devices and WSL2 Ubuntu.
+- Windows with working input/output devices, PowerShell 7 (`pwsh`) and WSL2 Ubuntu.
 - Python 3.12 for the application. Node.js for browser-script tests.
 - A compatible llama.cpp `llama-server` for LFM3 (b11960 or newer; b12032
   tested) and separately obtained model files. The legacy LFM2.5 path also
@@ -214,11 +214,13 @@ python -m pip install -r requirements-piper.txt
 
 Kokoro George is not selected by `scripts/start_turnwave.ps1`, which pins the
 voice to LFM3 or Piper. To use it, install the optional package and assets, then
-launch the app directly:
+launch the app directly. This example assumes the product server is running on
+8090; use 8080 for the raw WSL server:
 
 ```powershell
 python -m pip install -r requirements-kokoro.txt
 # models/kokoro/kokoro-v1.0.onnx and models/kokoro/voices-v1.0.bin
+$env:LOCALVOICE_SERVER = 'http://127.0.0.1:8090'
 $env:LOCALVOICE_JARVIS = '1'
 $env:LOCALVOICE_JARVIS_TOOLS = '1'
 $env:LOCALVOICE_TTS = 'kokoro'
@@ -245,10 +247,19 @@ product setting. To start only the backend with the same default configuration:
 wsl -d Ubuntu bash scripts/start_lfm3_product.sh
 ```
 
-For a custom server configuration, run `src/server_lfm3_wsl.sh` with
+Once the product server is healthy on port 8090, attach from another activated
+PowerShell terminal at the repository root:
+
+```powershell
+pwsh -File scripts/start_turnwave.ps1 -NoServer
+```
+
+For a custom configuration, run the raw `src/server_lfm3_wsl.sh` instead with
 `LOCALVOICE_CONTEXT_SIZE`, `LOCALVOICE_TEMP` and the other overrides described
-below. Then start the app with `python src/app.py`; `LOCALVOICE_BACKEND` defaults
-to `lfm3`, so no environment variable is required. To enable the local JARVIS
+below. The raw script and a standalone `python src/app.py` both default to
+port 8080. The standalone app uses LFM3 over HTTP by default; to connect it to
+the product server, set `$env:LOCALVOICE_SERVER = 'http://127.0.0.1:8090'`
+before starting it. To enable the local JARVIS
 intermediary without the one-command launcher, set `LOCALVOICE_JARVIS=1` and
 `LOCALVOICE_JARVIS_TOOLS=1`. `LOCALVOICE_JARVIS=1` alone keeps LFM3's
 direct-audio voice and does not run ASR or tools; an external TTS engine such as
@@ -388,8 +399,9 @@ $env:LOCALVOICE_LFM3_RESEARCH_SERVER = 'http://127.0.0.1:18087'
 python src/app.py
 ```
 
-The standard server defaults to port 8080 and may be changed with
-`LOCALVOICE_SERVER`. Both URLs must be loopback HTTP addresses with explicit
+This example assumes the raw standard server on port 8080. Set
+`LOCALVOICE_SERVER` to tell the app if that server uses another port.
+Both URLs must be loopback HTTP addresses with explicit
 ports. The app does not start or stop either server. It checks the identifier
 reported by each server's `/v1/models` endpoint before use. Expected names
 default to `LFM3-Omni-2B-Q4_K_M.gguf` and `research-q4.gguf`; override these
@@ -404,18 +416,12 @@ while the selected cloud reasoning model stays the same. This option requires
 the LFM3 HTTP transport and does not support a separate ASR server. Both server
 contexts are reserved by the app while it runs.
 
-For the default LFM3 path, use the one-command launcher above. If the server is
-already healthy and you only want the app with the microphone muted at startup:
-
-```powershell
-$env:LOCALVOICE_START_MUTED = "1"
-python src/app.py
-```
-
-To run the legacy LFM2.5 backend instead, start `src/server_wsl.sh`, set
+For the default LFM3 path, use the one-command launcher above. To run the
+legacy LFM2.5 backend instead, start `src/server_wsl.sh` on its default port
+8080. In a fresh activated PowerShell terminal, set
 `$env:LOCALVOICE_BACKEND = 'lfm2'`, then launch `python src/app.py`.
 
-Open **http://127.0.0.1:8000**, select the input device and unmute when ready.
+Open <http://127.0.0.1:8100/>, select the input device and unmute when ready.
 Headphones are the more predictable starting setup. Muted startup still opens
 an input stream but does not submit microphone turns.
 The “Pause before reply” control trades response speed for more time to pause
@@ -423,7 +429,8 @@ while speaking. Changes apply between utterances; longer waits cannot guarantee
 that an unfinished sentence will remain together. The default is the patient
 2000 ms (2.0 s) cap; the setting returns to that default when the app restarts.
 
-`LOCALVOICE_SERVER` changes the backend URL (default local port 8080).
+`LOCALVOICE_UI_PORT` changes the UI port. For the Windows launcher, set
+`LOCALVOICE_LFM3_PORT` to change the product server and client port together.
 `LOCALVOICE_CHAT_SYSTEM` changes the chat instruction. Optional transcription
 uses `LOCALVOICE_ASR_SERVER` and requires a genuinely separate model context.
 For devices with long playback delays, the experimental
@@ -431,8 +438,8 @@ For devices with long playback delays, the experimental
 reduce self-interruptions but can delay quiet speech while echo is present; see
 [the measured tradeoff](docs/RESULTS.md). Set `$env:LOCALVOICE_ECHO_PROFILE = 'long'`
 in PowerShell and restart the app to change profiles.
-`LOCALVOICE_FLOOR_MODE=reversible` is the shipped floor policy, but the default
-half-duplex guard discards capture while a reply is playing, so it only acts
+`LOCALVOICE_FLOOR_MODE=reversible` is the shipped floor policy, but the standalone
+app's default half-duplex guard discards capture during playback, so the policy only acts
 when full duplex is enabled. With capture enabled, a short vocalisation during a
 reply ducks playback and resumes without cancelling. The backchannel window is
 450 ms and sustained speech commits after 500 ms. Set `hard` for immediate
@@ -558,8 +565,8 @@ before choosing a model. Availability of these free models can be limited.
 
 ### Jarvis voice intermediary and local capabilities
 
-The default launcher runs the fast LFM3 direct-audio path with the JARVIS
-persona. `-Jarvis` enables the local JARVIS tool/ASR runtime
+The default launcher runs the fast LFM3 direct-audio path over realtime WebSocket.
+`-Jarvis` switches to HTTP and enables the local JARVIS tool/ASR runtime
 (`LOCALVOICE_JARVIS=1` and `LOCALVOICE_JARVIS_TOOLS=1`) without a cloud agent;
 LFM3 remains the only learned model: input is transcribed for deterministic
 tool routing, the transcript plus a rolling five-turn history is sent to LFM3,

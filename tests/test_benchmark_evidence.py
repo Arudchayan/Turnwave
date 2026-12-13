@@ -82,9 +82,15 @@ def test_stratified_interval_preserves_weights_for_unequal_constant_groups():
     assert interval == {"low": score, "high": score, "std_err": 0.0}
 
 
-def test_comparison_rejects_old_scores_and_labels_unmeasured_audio():
-    report = dict(schema=model_suite.SCHEMA_VERSION, backend="hf", evidence_class="measured",
-                  model_id="text", composite_score=50, latency={"mean_ttfa_s": None})
+@pytest.fixture
+def measured_report():
+    return dict(schema=model_suite.SCHEMA_VERSION, backend="hf", evidence_class="measured",
+                model_id="text", composite_score=50, refusal_rate=0.25,
+                provenance={"dataset_sha256": "aB" * 32}, latency={"mean_ttfa_s": None})
+
+
+def test_comparison_rejects_old_scores_and_labels_unmeasured_audio(measured_report):
+    report = measured_report
     comparison = compare_benchmark_runs([report])
     assert not comparison["models"][0]["is_pareto_optimal"]
     assert "N/A" in format_markdown_leaderboard(comparison)
@@ -92,3 +98,33 @@ def test_comparison_rejects_old_scores_and_labels_unmeasured_audio():
         compare_benchmark_runs([dict(report, schema="turnwave.model_benchmark.v1")])
     with pytest.raises(ValueError, match="offline-fallback"):
         compare_benchmark_runs([dict(report, evidence_class="offline_fixture")])
+
+
+@pytest.mark.parametrize("field", ["provenance", "refusal_rate", "composite_score"])
+def test_comparison_requires_ranking_evidence(measured_report, field):
+    del measured_report[field]
+    with pytest.raises(ValueError, match="dataset_sha256" if field == "provenance" else field):
+        compare_benchmark_runs([measured_report])
+
+
+@pytest.mark.parametrize("digest", [None, 42, "a" * 63, "a" * 65, "g" * 64])
+def test_comparison_rejects_invalid_dataset_hash(measured_report, digest):
+    measured_report["provenance"]["dataset_sha256"] = digest
+    with pytest.raises(ValueError, match="dataset_sha256"):
+        compare_benchmark_runs([measured_report])
+
+
+@pytest.mark.parametrize("field", ["refusal_rate", "composite_score", "mean_ttfa_s"])
+@pytest.mark.parametrize("value", [False, "0", -0.01, float("nan"), float("inf")])
+def test_comparison_rejects_invalid_metrics(measured_report, field, value):
+    target = measured_report["latency"] if field == "mean_ttfa_s" else measured_report
+    target[field] = value
+    with pytest.raises(ValueError, match=field):
+        compare_benchmark_runs([measured_report])
+
+
+@pytest.mark.parametrize("field,value", [("refusal_rate", 1.01), ("composite_score", 100.01)])
+def test_comparison_rejects_excessive_scores(measured_report, field, value):
+    measured_report[field] = value
+    with pytest.raises(ValueError, match=field):
+        compare_benchmark_runs([measured_report])

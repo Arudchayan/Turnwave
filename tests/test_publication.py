@@ -1,5 +1,6 @@
 """Publication guard contracts without using real credentials or recordings."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +50,22 @@ def test_provider_pattern_flags_without_echoing_value():
     reasons = publication.inspect_file('config.py', fixture)
     assert any('provider credential' in reason for reason in reasons)
     assert all(fixture.decode() not in reason for reason in reasons)
+
+
+@pytest.mark.parametrize('name', ['report.json', 'study.ipynb'])
+@pytest.mark.parametrize('root', ['Users', 'Repos'])
+def test_escaped_personal_paths_are_rejected_without_echoing(name, root):
+    path = '\\'.join(['Z:', root, 'Synthetic Fixture', 'example.txt'])
+    data = json.dumps({'cells': [{'metadata': {'source': path}}]}).encode()
+    reasons = publication.inspect_file(name, data)
+    assert any('personal absolute path' in reason for reason in reasons)
+    assert all('Synthetic Fixture' not in reason for reason in reasons)
+
+
+def test_json_path_scan_allows_relative_paths_and_preserves_raw_checks():
+    assert not publication.inspect_file('report.json', json.dumps({'path': r'docs\example'}).encode())
+    raw = '/'.join(['Z:', 'Users', 'Synthetic', 'example.txt']).encode()
+    assert 'personal absolute path at line 1' in publication.inspect_file('report.json', raw)
 
 
 def test_public_source_and_docs_pass():

@@ -21,6 +21,7 @@ and native server logs can contain sensitive text in either mode.
 | `outputs/logs/traces.jsonl` and rotated history | Normal app launch | One structural record per finished turn: status, timings, tool calls, cancellation, playback checks. Text-bearing fields are omitted when text logging is off. With `LOCALVOICE_LOG_TRANSCRIPTS=1`, request and reply text is written to this file too. | Private. The opt-in flag writes transcript text to disk. Older pre-fix files may also contain text. |
 | `outputs/logs/jarvis_memory.json` | `-Jarvis`/`-JarvisVoice`, or `LOCALVOICE_JARVIS=1` | Up to 50 remembered facts or preferences. Facts are available through the local `recall` tool; they are not automatically inserted into every JARVIS prompt. Companion files may contain merged facts, and cloud-agent mode can load them. | Private. Facts persist across restarts until you clear memory or delete the files. |
 | `outputs/logs/agent_memory.json` | Cloud-agent mode | Up to 50 remembered facts or preferences. The newest facts are included in the system prompt sent to OpenCode or a custom endpoint. The app may mirror JARVIS facts into this file. | Private. Facts are disclosed to the selected cloud provider and persist until edited, cleared or deleted. |
+| `outputs/logs/underneath_memory.json` | When the underneath provider's `remember` tool saves a fact | Up to 50 facts or preferences, separate from JARVIS and cloud-agent memory. | Private. Facts persist across restarts and provider changes. |
 | `outputs/logs/lfm_voice_ref.wav` | Startup audio warmup when the local model returns audio | A short generated model-voice reference captured from a synthetic warmup request, not microphone input. It may be sent as `speaker_ref_b64`; this b12032 `/tts` build reports that the speaker file is ignored. An explicit `LOCALVOICE_SPEAKER_REF` may point at another local WAV; paths are size-capped and must decode as WAV. Set `LOCALVOICE_TTS_SPEAKER_REF=0` to disable sending a reference. | Generated audio; treat as a voice sample. Enabled session archives keep `speaker_ref_b64` verbatim. |
 | `outputs/text-acceptance*/` | User-started `scripts/text_acceptance.py` | Prompts, model and tool answers, per-case scores, memory fixture, server properties and source hashes. The script never opens a microphone, speaker or TTS endpoint. | Private. Answers contain the test prompts and model output; delete after review. |
 | `outputs/text-soak*/` | User-started `scripts/text_soak.py` | Long-conversation prompts, answers, per-turn latency/tool/memory rows, GPU samples and source hashes. No audio device or TTS endpoint is opened. | Private. Answers contain the test prompts and model output; delete after review. |
@@ -51,7 +52,10 @@ The Windows launcher clears `LOCALVOICE_AGENT` but preserves
 `LOCALVOICE_UNDERNEATH`. In JARVIS tools mode, configuring `opencode-go`,
 `opencode-zen` or `custom` there lets a keyword-based router send search
 and harder questions to that provider. The same text and search disclosures
-below apply. Leave the variable unset to disable this route.
+below apply. On routed turns, the system prompt includes up to eight of the
+newest facts from `underneath_memory.json`. Switching underneath providers
+can therefore share previously saved facts with the new provider. Leave
+`LOCALVOICE_UNDERNEATH` unset to disable this route.
 
 When `LOCALVOICE_AGENT=opencode-go`, `opencode-zen` or `custom` is active, the
 recognized request text and recent conversation are sent to that provider. The
@@ -188,7 +192,9 @@ To delete local app data:
 1. Stop the app and any WSL voice server you started.
 2. Remove the specific log, memory, archive or development-run files, or the
    whole `outputs/` tree if you do not need any of it. This includes any
-   `outputs/logs-scrubbed/` copies.
+   `outputs/logs-scrubbed/` copies. To erase underneath memory, delete
+   `outputs/logs/underneath_memory.json`. Disabling the route or deleting
+   `jarvis_memory.json` and `agent_memory.json` leaves this file intact.
 3. Clear the site's browser storage if you used the guided-testing page.
 4. Remove `.playwright-mcp/` if development browser snapshots are no longer
    needed.

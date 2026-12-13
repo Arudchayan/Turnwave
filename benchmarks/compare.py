@@ -8,7 +8,9 @@ Compares multiple turnwave.model_benchmark.v2 runs side-by-side, computing:
 
 import argparse
 import json
+import math
 from pathlib import Path
+import re
 import sys
 from typing import Dict, List, Optional
 
@@ -61,6 +63,25 @@ def is_mock_report(report: dict) -> bool:
     return report.get("evidence_class") == "mock" or str(report.get("backend", "")).startswith("mock-")
 
 
+def _validate_measured_report(report: dict) -> None:
+    provenance = report.get("provenance")
+    digest = provenance.get("dataset_sha256") if isinstance(provenance, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("Measured reports require a 64-digit hexadecimal dataset_sha256")
+
+    for field, maximum in (("refusal_rate", 1), ("composite_score", 100)):
+        value = report.get(field)
+        if type(value) not in (int, float) or not 0 <= value <= maximum:
+            raise ValueError(f"{field} must be a finite number in [0, {maximum}]")
+
+    latency = report.get("latency", {})
+    if not isinstance(latency, dict):
+        raise ValueError("latency must be an object")
+    ttfa = latency.get("mean_ttfa_s")
+    if ttfa is not None and (type(ttfa) not in (int, float) or not 0 <= ttfa < math.inf):
+        raise ValueError("mean_ttfa_s must be a finite nonnegative number or null")
+
+
 def compare_benchmark_runs(
     reports: List[dict],
     baseline_model_id: Optional[str] = None,
@@ -85,10 +106,10 @@ def compare_benchmark_runs(
         contains_offline |= offline
         if r.get("schema") != "turnwave.model_benchmark.v2":
             raise ValueError("Re-run with model-suite v2; legacy scores include different metrics")
-        if not (offline or is_mock_report(r)) and (
-            r.get("evidence_class") != "measured" or r.get("backend") not in {"lfm3", "hf"}
-        ):
-            raise ValueError("Unrecognized model evidence; expected measured LFM3 or HF results")
+        if not (offline or is_mock_report(r)):
+            if r.get("evidence_class") != "measured" or r.get("backend") not in {"lfm3", "hf"}:
+                raise ValueError("Unrecognized model evidence; expected measured LFM3 or HF results")
+            _validate_measured_report(r)
         if not r.get("model_id") or "composite_score" not in r:
             raise ValueError("Missing model identifier or composite score")
     if len({r["model_id"] for r in reports}) != len(reports):

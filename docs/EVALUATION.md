@@ -28,9 +28,16 @@ the same weights each time. The seed controls resampling, not server sampling.
 Synthetic echo and rollover fixtures are diagnostics only. V1 scores included
 the echo fixture and cannot be compared to v2 scores.
 
-For LFM3, time to first audio uses decoded chunks. Real-time factor averages
-request elapsed time divided by seconds of 24 kHz audio per response, including
-memory setup turns. Signal statistics describe decoded audio, not playback or
+For LFM3, time to first audio (TTFA) starts just before sending the prompt,
+after connection setup, and ends at receipt of the first audio event that
+decodes to nonempty samples. Request real-time factor (RTF) times the entire
+`chat_text` call through return, including any WebSocket reconnection and
+handshake. The suite divides that time by the duration of decoded 24 kHz audio
+for each response and averages the ratios, including memory setup turns.
+
+Activity uses RMS after removing each 20 ms frame's mean (or the whole clip's
+mean for shorter clips). Reported RMS retains the original DC offset.
+Signal statistics describe decoded audio, not playback or
 perceived quality. A dual pass requires successful transport, finite audio with
 activity for every reply and at least 50% each on factual and memory items.
 Text-only HF runs have no audio measurements. Missing measurements are not passes.
