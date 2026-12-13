@@ -1,5 +1,19 @@
 # Experiment ledger
 
+## Spoken reply pilot — planned
+
+Compare stock and spoken-style instructions on the same 40 held-out cases
+using identical Q4_K_M weights. The primary endpoint is the reduction in
+visible reply tokens on quick questions and follow-ups, with a paired
+bootstrap interval. At least 20% reduction is required, with no increase
+in generation failures, no loss of stock-pass detail or brevity-trap cases,
+and no drop in mean spoken readability. Adequacy gains must cover losses.
+Recorded audio duration is a separate endpoint, not a latency claim.
+
+[Protocol and pinned assets](benchmarks/SPOKEN_STYLE_PILOT.md). No model
+results are available. This prompt-only comparison is separate from the
+Phase 1–4 weight-editing studies.
+
 ## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
 
 Read-only local CPU scan of the unmodified HF checkpoint and separate codec.
