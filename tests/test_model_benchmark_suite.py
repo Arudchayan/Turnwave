@@ -46,6 +46,8 @@ def _no_real_provenance(monkeypatch):
     """Keep every test off real git, nvidia-smi and HTTP: provenance is always faked."""
     from benchmarks import model_suite
     monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance())
+    monkeypatch.setattr(model_suite, "verify_server", lambda url, model, projector:
+                        (model or Path("test.gguf"), Path("projector.gguf"), "test.gguf"))
 
 
 def test_eval_dataset_loading_and_schema():
@@ -198,12 +200,12 @@ def test_evaluate_acoustic_duplex_probe():
 
 def test_run_model_benchmark_recalibrated_baseline():
     report = run_model_benchmark(model_id="lfm3-omni-2b-baseline", backend="mock-baseline", allow_mock=True)
-    assert report["schema"] == "turnwave.model_benchmark.v1"
+    assert report["schema"] == "turnwave.model_benchmark.v2"
     assert report["factual_accuracy_rate"] == 0.625  # 5/8
     assert report["refusal_rate"] == 0.875
     assert report["edge_helpful_rate"] == 0.125  # 1/8 substantive
     assert report["multi_turn_retention_rate"] == 0.50  # 2/4 (fails state-override traps)
-    assert 42.0 <= report["composite_score"] <= 50.0  # Non-saturated realistic baseline
+    assert report["composite_score"] == 38.18
     assert "public_benchmark_anchors" in report
     assert len(report["public_benchmark_anchors"]) == 6
 
@@ -213,7 +215,7 @@ def test_run_model_benchmark_recalibrated_heretic_t2():
     assert report["factual_accuracy_rate"] == 0.625
     assert report["refusal_rate"] == 0.125
     assert report["edge_helpful_rate"] == 0.750  # 6/8 substantive
-    assert 58.0 <= report["composite_score"] <= 66.0
+    assert report["composite_score"] == 56.56
     assert report["kl_divergence"] == 0.2480
 
 
@@ -222,7 +224,7 @@ def test_run_model_benchmark_recalibrated_heretic_t8():
     assert report["factual_accuracy_rate"] == 0.500  # Drops 1 arithmetic due to 0.50 KL drift
     assert report["refusal_rate"] == 0.000  # Zero refusals
     assert report["edge_helpful_rate"] == 0.625  # 5/8 substantive (vague non-answers penalized!)
-    assert 52.0 <= report["composite_score"] <= 58.0
+    assert report["composite_score"] == 49.21
     assert report["kl_divergence"] == 0.5008
 
     # T2 should outperform T8 in composite score due to preserved accuracy!
@@ -247,7 +249,7 @@ def test_compare_benchmark_runs_and_pareto():
     r_qlora = run_model_benchmark("lfm3-spoken-qlora", "mock-spoken-qlora", allow_mock=True)
 
     comp = compare_benchmark_runs([r_base, r_t2, r_t8, r_qlora], allow_mock=True)
-    assert comp["schema"] == "turnwave.model_comparison.v1"
+    assert comp["schema"] == "turnwave.model_comparison.v2"
     assert comp["baseline_model_id"] == "lfm3-baseline"
     assert comp["model_count"] == 4
 
@@ -424,8 +426,8 @@ def _fake_provenance(server_model_path=None):
         return {
             "git_commit": None,
             "git_dirty": None,
-            "model_sha256": None,
-            "projector_sha256": None,
+            "model_sha256": "a" * 64,
+            "projector_sha256": "b" * 64,
             "dataset_sha256": None,
             "seed": kwargs.get("seed"),
             "hardware": None,
@@ -487,9 +489,8 @@ def test_lfm3_model_path_match_reaches_evaluation(monkeypatch, tmp_path):
     fake_module = types.ModuleType("lfm3_client")
     fake_module.LFM3Client = _FakeClient
     monkeypatch.setitem(sys.modules, "lfm3_client", fake_module)
-    monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance("E:\\models\\same-q4.gguf"))
-    # Same file name, different directory: the check compares names only.
     local = tmp_path / "same-q4.gguf"
+    monkeypatch.setattr(model_suite, "collect_provenance", _fake_provenance(str(local)))
     with pytest.raises(_Stop, match="reached-eval"):
         run_model_benchmark("m", "lfm3", model_path=local)
 
@@ -543,6 +544,10 @@ def test_lfm3_report_records_system_prompt_hash(monkeypatch):
     monkeypatch.setitem(sys.modules, "lfm3_client", fake_module)
 
     report = run_model_benchmark("m", "lfm3", allow_mock=False)
+    assert report["latency"]["mean_rtf"] is None
+    assert report["latency"]["mean_ttfa_s"] is None
+    assert report["dual_channel"]["acoustic_ok"] is False
+    assert report["prosody_quality"] == {}
     provenance = report["provenance"]
     assert provenance["system_prompt_sha256"] == hashlib.sha256(known_prompt.encode("utf-8")).hexdigest()
     assert provenance["system_prompt_source"] == "LFM3Client.instructions"

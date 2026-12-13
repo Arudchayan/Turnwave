@@ -106,4 +106,16 @@ def test_run_suite_json_out(tmp_path):
             data = json.load(f)
         assert "dual_channel" in data
         assert isinstance(data["dual_channel"], dict)
-        assert data["dual_channel"]["dual_channel_passed"] is True
+        assert data["dual_channel"]["dual_channel_passed"] is False
+        assert data["dual_channel"]["content_pass_rate"] is None
+        assert data["dual_channel"]["acoustic_ok"] is None
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"content_pass_rate": 0.0}, {"content_ok": True},
+    {"acoustic_ok": True, "content_pass_rate": 0.0, "content_ok": True},
+    {"acoustic_ok": True, "content_pass_rate": 1.0, "content_ok": False},
+])
+def test_transport_does_not_imply_a_graded_pass(fields):
+    result = normalize_dual_channel_metrics({"transport_ok": True, **fields})
+    assert result["dual_channel_passed"] is False

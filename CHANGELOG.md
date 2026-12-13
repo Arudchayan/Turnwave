@@ -6,6 +6,9 @@ released default. No version numbers are assigned here without a release tag.
 
 ## Unreleased
 
+- Verify model identity before reusing a local voice server. Benchmark v2
+  measures decoded audio separately from content, bootstraps the weighted
+  score and rejects legacy comparisons. Missing grades cannot produce a pass.
 - Added turn routing, thermal capture controls and a local weight inspection workbench.
 - Made the product launchers path-independent: the PowerShell launcher derives
   the WSL script from its own repository location, and the WSL product launcher

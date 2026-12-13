@@ -66,12 +66,17 @@ pwsh -File scripts/start_turnwave.ps1 -JarvisVoice
 pwsh -File scripts/start_turnwave.ps1 -ContextSize 1536
 ```
 
-Stop the app with Ctrl+C. The model server stays hot, so the next launch reuses
-it. If you change server-side settings (model, context size, sampling or the
+Stop the app with Ctrl+C. The model server stays hot. On reuse, the launcher
+uses `python3` inside WSL Ubuntu to check the model and projector paths against
+the selected profile and checks `/v1/models`. If you change server-side settings (model, context size, sampling or the
 launcher itself), stop the WSL server first and rerun the launcher; app-side
 settings can be changed by restarting only `src/app.py`. The measured first
 sound, VRAM, context and thermal behavior are in
 [docs/CONVERSATION.md](docs/CONVERSATION.md).
+
+For a local-only conversation, leave `LOCALVOICE_UNDERNEATH` unset. In JARVIS
+mode this optional provider can receive transcribed questions and context.
+See [privacy](docs/PRIVACY.md) and [benchmark instructions](docs/EVALUATION.md#model-suite-v2).
 
 [Change log](CHANGELOG.md) · [Experiment ledger](EXPERIMENTS.md)
 

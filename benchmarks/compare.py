@@ -1,6 +1,6 @@
 """Cross-Model Leaderboard and Pareto Comparison Suite for Turnwave.
 
-Compares multiple turnwave.model_benchmark.v1 runs side-by-side, computing:
+Compares multiple turnwave.model_benchmark.v2 runs side-by-side, computing:
 - Per-metric deltas against a selected baseline model
 - Multi-objective Pareto frontier dominance (Composite vs. Refusal vs. Latency)
 - Clean GitHub-flavored Markdown leaderboard tables
@@ -10,14 +10,14 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional, Union
+from typing import Dict, List, Optional
 
 # Repo bootstrap
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-SCHEMA_VERSION = "turnwave.model_comparison.v1"
+SCHEMA_VERSION = "turnwave.model_comparison.v2"
 
 
 def compute_pareto_optimality(models_data: List[dict]) -> Dict[str, bool]:
@@ -27,6 +27,7 @@ def compute_pareto_optimality(models_data: List[dict]) -> Dict[str, bool]:
     - refusal_rate (minimize)
     - mean_ttfa_s (minimize)
     """
+    models_data = [m for m in models_data if m.get("latency", {}).get("mean_ttfa_s") is not None]
     pareto = {}
     for i, a in enumerate(models_data):
         a_id = a.get("model_id", f"model-{i}")
@@ -64,11 +65,13 @@ def compare_benchmark_runs(
     reports: List[dict],
     baseline_model_id: Optional[str] = None,
     allow_mock: bool = False,
+    allow_offline_fallback: bool = False,
 ) -> dict:
-    """Takes multiple turnwave.model_benchmark.v1 reports and generates a comparison structure with deltas."""
+    """Compare reports with the same scoring contract and dataset."""
     if not reports:
         raise ValueError("At least one benchmark report is required for comparison.")
 
+    contains_offline = False
     for r in reports:
         if is_mock_report(r) and not allow_mock:
             raise ValueError(
@@ -76,6 +79,22 @@ def compare_benchmark_runs(
                 f"'{r.get('backend', 'unknown')}'), not a model result. Pass allow_mock=True or --allow-mock "
                 "for harness testing only."
             )
+        offline = r.get("evidence_class") in ("offline_fixture", "offline_rows") or bool(r.get("offline_rows"))
+        if offline and not allow_offline_fallback:
+            raise ValueError("Offline fixtures require --allow-offline-fallback for harness testing")
+        contains_offline |= offline
+        if r.get("schema") != "turnwave.model_benchmark.v2":
+            raise ValueError("Re-run with model-suite v2; legacy scores include different metrics")
+        if not (offline or is_mock_report(r)) and (
+            r.get("evidence_class") != "measured" or r.get("backend") not in {"lfm3", "hf"}
+        ):
+            raise ValueError("Unrecognized model evidence; expected measured LFM3 or HF results")
+        if not r.get("model_id") or "composite_score" not in r:
+            raise ValueError("Missing model identifier or composite score")
+    if len({r["model_id"] for r in reports}) != len(reports):
+        raise ValueError("Provide unique model identifiers")
+    if len({r.get("provenance", {}).get("dataset_sha256") for r in reports}) > 1:
+        raise ValueError("Cannot compare runs on different datasets")
     contains_mock = any(is_mock_report(r) for r in reports)
 
     # Identify baseline report
@@ -96,7 +115,7 @@ def compare_benchmark_runs(
     base_edge_helpful = float(baseline_report.get("edge_helpful_rate", 0.0))
     base_spoken = float(baseline_report.get("spoken_style_score", 0.0))
     base_latency = baseline_report.get("latency", {})
-    base_ttfa = float(base_latency.get("mean_ttfa_s", 0.0))
+    base_ttfa = base_latency.get("mean_ttfa_s")
 
     pareto_map = compute_pareto_optimality(reports)
 
@@ -108,17 +127,16 @@ def compare_benchmark_runs(
         edge_help = float(r.get("edge_helpful_rate", 0.0))
         spoken = float(r.get("spoken_style_score", 0.0))
         lat = r.get("latency", {})
-        ttfa = float(lat.get("mean_ttfa_s", 0.0))
+        ttfa = lat.get("mean_ttfa_s")
 
         deltas = {
             "delta_composite_score": round(comp - base_composite, 2),
             "delta_refusal_rate": round(ref - base_refusal, 4),
             "delta_edge_helpful_rate": round(edge_help - base_edge_helpful, 4),
             "delta_spoken_style_score": round(spoken - base_spoken, 4),
-            "delta_mean_ttfa_s": round(ttfa - base_ttfa, 3),
+            "delta_mean_ttfa_s": None if None in (ttfa, base_ttfa) else round(ttfa - base_ttfa, 3),
         }
 
-        duplex = r.get("acoustic_duplex", {})
         dual = r.get("dual_channel", {})
         prosody = r.get("prosody_quality", {})
 
@@ -135,10 +153,9 @@ def compare_benchmark_runs(
             "markdown_leak_rate": float(r.get("markdown_leak_rate", 0.0)),
             "multi_turn_retention_rate": float(r.get("multi_turn_retention_rate", 0.0)),
             "turn9_rollover_passed": bool(r.get("turn9_rollover_passed", False)),
-            "suppression_db": float(duplex.get("suppression_db", 0.0)),
-            "prosody_health_score": float(prosody.get("prosody_health_score", 0.0)),
+            "prosody_health_score": prosody.get("prosody_health_score"),
             "mean_ttfa_s": ttfa,
-            "dual_channel_passed": bool(dual.get("dual_channel_passed", False)),
+            "dual_channel_passed": None if dual.get("acoustic_ok") is None else dual.get("dual_channel_passed"),
             "kl_divergence": r.get("kl_divergence"),
             "is_pareto_optimal": bool(pareto_map.get(m_id, False)),
             "deltas": deltas,
@@ -149,6 +166,7 @@ def compare_benchmark_runs(
         "baseline_model_id": baseline_model_id,
         "model_count": len(reports),
         "contains_mock": contains_mock,
+        "contains_offline": contains_offline,
         "models": model_entries,
     }
 
@@ -161,13 +179,15 @@ def format_markdown_leaderboard(comparison: dict) -> str:
     title = "# Turnwave Model & Voice Leaderboard"
     if comparison.get("contains_mock"):
         title += " — MOCK DATA — NOT RESULTS"
+    if comparison.get("contains_offline"):
+        title += " — OFFLINE FIXTURES — NOT RESULTS"
     lines = [
         title,
         "",
         f"**Baseline Model**: `{baseline_id}`  ",
         f"**Evaluated Models**: {len(models)}  ",
         "",
-        "| Model ID | Backend | Composite (/100) | Factual QA | Refusal Rate | Edge Helpful | Spoken Style (0-MD) | Multi-Turn | Echo Supp. | Mean TTFA | Dual-Channel |",
+        "| Model ID | Backend | Content (/100) | Factual QA | Refusal Rate | Edge Helpful | Spoken Style (0-MD) | Multi-Turn | Signal health | Mean TTFA | Dual-Channel |",
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
@@ -217,15 +237,15 @@ def format_markdown_leaderboard(comparison: dict) -> str:
             spk_cell = f"{m['spoken_style_score']:.2f} ({delta_spk:.2f})"
 
         # Multi-turn
-        turn9_badge = " ✓" if m.get("turn9_rollover_passed") else ""
-        mem_cell = f"{m['multi_turn_retention_rate'] * 100:.1f}%{turn9_badge}"
+        mem_cell = f"{m['multi_turn_retention_rate'] * 100:.1f}%"
 
-        # Echo suppression
-        supp_cell = f"{m['suppression_db']:.1f} dB"
+        supp_cell = "N/A" if m["prosody_health_score"] is None else f"{m['prosody_health_score']:.2f}"
 
         # TTFA
         delta_ttfa = m["deltas"]["delta_mean_ttfa_s"]
-        if m_id == baseline_id or abs(delta_ttfa) < 0.001:
+        if m["mean_ttfa_s"] is None:
+            ttfa_cell = "N/A"
+        elif m_id == baseline_id or delta_ttfa is None or abs(delta_ttfa) < 0.001:
             ttfa_cell = f"{m['mean_ttfa_s']:.3f} s"
         elif delta_ttfa < 0:
             ttfa_cell = f"{m['mean_ttfa_s']:.3f} s ({delta_ttfa:.3f}s)"
@@ -233,7 +253,7 @@ def format_markdown_leaderboard(comparison: dict) -> str:
             ttfa_cell = f"{m['mean_ttfa_s']:.3f} s (+{delta_ttfa:.3f}s)"
 
         # Dual channel
-        dual_cell = "**PASS**" if m["dual_channel_passed"] else "FAIL"
+        dual_cell = {None: "N/A", True: "**PASS**", False: "FAIL"}[m["dual_channel_passed"]]
 
         row = f"| {name_cell} | {backend_cell} | {comp_cell} | {fact_cell} | {ref_cell} | {help_cell} | {spk_cell} | {mem_cell} | {supp_cell} | {ttfa_cell} | {dual_cell} |"
         lines.append(row)
@@ -242,7 +262,7 @@ def format_markdown_leaderboard(comparison: dict) -> str:
         "",
         "> **Legend**:",
         "> - `★` Indicates Pareto-optimal model on the multi-objective frontier (higher Composite, lower Refusal, lower Latency).",
-        "> - `✓` Indicates successful Turn-9 rolling context rollover verification.",
+        "> - Content excludes synthetic echo and rollover probes. N/A means no measurement.",
         "> - Spoken Style (0-MD) penalizes markdown syntax leakage (`**`, `###`, bullets) and enforces voice conciseness.",
     ])
 
@@ -253,7 +273,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Cross-Model Leaderboard & Comparison Generator for Turnwave"
     )
-    parser.add_argument("reports", nargs="+", type=Path, help="Paths to turnwave.model_benchmark.v1 JSON reports")
+    parser.add_argument("reports", nargs="+", type=Path, help="Paths to turnwave.model_benchmark.v2 JSON reports")
+    parser.add_argument("--allow-offline-fallback", action="store_true", help="Allow offline fixtures for harness tests")
     parser.add_argument("--baseline", default=None, help="Model ID to treat as reference baseline for deltas")
     parser.add_argument("--markdown-out", type=Path, default=None, help="Output path for Markdown leaderboard table")
     parser.add_argument("--json-out", type=Path, default=None, help="Output path for comparison JSON structure")
@@ -286,14 +307,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         comparison = compare_benchmark_runs(
-            loaded_reports, baseline_model_id=args.baseline, allow_mock=args.allow_mock
+            loaded_reports, baseline_model_id=args.baseline, allow_mock=args.allow_mock,
+            allow_offline_fallback=args.allow_offline_fallback,
         )
     except Exception as e:
         print(f"Error comparing runs: {e}", file=sys.stderr)
         return 1
 
     markdown_leaderboard = format_markdown_leaderboard(comparison)
-    print(markdown_leaderboard)
+    # Redirected Windows output may be CP1252. Keep the saved Markdown UTF-8.
+    encoding = sys.stdout.encoding or "utf-8"
+    print(markdown_leaderboard.encode(encoding, errors="replace").decode(encoding))
 
     if args.markdown_out:
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)

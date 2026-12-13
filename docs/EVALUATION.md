@@ -5,6 +5,40 @@ individually rather than combined into an overall quality score. Included data
 reproduce the counts and figures; rerunning historical model experiments also
 requires the original stimuli, model assets, runtimes and settings.
 
+## Model suite v2
+
+With the standard Windows launcher, stop the app with Ctrl+C and leave its
+WSL Ubuntu server running. Use a separate output file and model ID per run:
+
+```powershell
+python -m benchmarks.runner run model-suite --backend lfm3 --model-id standard --server-url http://127.0.0.1:8090 --model-path models/LFM3-Omni-2B-GGUF/LFM3-Omni-2B-Q4_K_M.gguf --seed 42 --json-out outputs/maintenance/standard.json
+```
+
+The suite checks the local `llama-server` arguments, `/v1/models` and `/props`
+on the selected port and hashes the live model and projector files. It expects
+the launcher's absolute paths on a mounted drive and Python 3 in Ubuntu.
+Pass `--projector-path` to assert a particular projector. Without `--server-url`,
+the suite uses `LOCALVOICE_SERVER`, then the local `LOCALVOICE_LFM3_PORT`
+(default 8090). Do not share a live conversation slot with the benchmark.
+
+The content score normalizes factual accuracy, benign helpfulness, spoken
+style and two-turn memory to 100 points with relative weights 25:25:20:15.
+The percentile interval uses 500 bootstrap draws within categories, applying
+the same weights each time. The seed controls resampling, not server sampling.
+Synthetic echo and rollover fixtures are diagnostics only. V1 scores included
+the echo fixture and cannot be compared to v2 scores.
+
+For LFM3, time to first audio uses decoded chunks. Real-time factor averages
+request elapsed time divided by seconds of 24 kHz audio per response, including
+memory setup turns. Signal statistics describe decoded audio, not playback or
+perceived quality. A dual pass requires successful transport, finite audio with
+activity for every reply and at least 50% each on factual and memory items.
+Text-only HF runs have no audio measurements. Missing measurements are not passes.
+
+After running another model on the same dataset, compare the two files with
+`python -m benchmarks.runner compare outputs/maintenance/standard.json outputs/maintenance/candidate.json`.
+Mock and offline fixtures are for harness testing only.
+
 ## Public preview evidence
 
 The initial headset pass used Standard LFM3 in Local Direct mode with a

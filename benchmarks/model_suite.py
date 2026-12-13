@@ -16,13 +16,12 @@ import collections
 from datetime import datetime, timezone
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Union
 
 import numpy as np
 
@@ -36,6 +35,7 @@ if str(SRC_PATH) not in sys.path:
 
 from benchmarks.runner import normalize_dual_channel_metrics
 from benchmarks.provenance import collect_provenance
+from benchmarks.live_server import local_path, verify_server
 
 try:
     from benchmarks.public_benchmarks import PUBLIC_BENCHMARK_REGISTRY
@@ -55,7 +55,7 @@ try:
 except ImportError:
     verify_multimodal_tensor_integrity = None
 
-SCHEMA_VERSION = "turnwave.model_benchmark.v1"
+SCHEMA_VERSION = "turnwave.model_benchmark.v2"
 DATASET_SCHEMA_VERSION = "turnwave.model_eval_dataset.v1"
 DEFAULT_DATASET_PATH = REPO_ROOT / "benchmarks" / "datasets" / "turnwave_model_eval_v1.json"
 
@@ -557,9 +557,24 @@ def _get_mock_responses(backend: str) -> dict:
     raise ValueError(f"Unknown mock backend profile: '{backend}'")
 
 
-def _file_name(path: Union[str, Path]) -> str:
-    """Final path component, accepting both Windows and POSIX separators."""
-    return re.split(r"[\\/]", str(path))[-1]
+def weighted_content_score(groups, seed=42, n_resamples=500):
+    """Keep category sizes and weights fixed in every bootstrap replicate."""
+    weights = np.array([25, 25, 20, 15], dtype=float)
+    weights *= 100 / weights.sum()
+    rng = np.random.default_rng(seed)
+    estimates = np.zeros(n_resamples)
+    score = 0.0
+    for group, weight in zip(groups, weights, strict=True):
+        values = np.asarray(group, dtype=float)
+        if not values.size:
+            raise ValueError("Each content category requires at least one item")
+        score += weight * values.mean()
+        estimates += weight * rng.choice(values, (n_resamples, values.size)).mean(axis=1)
+    low, high = np.percentile(estimates, [2.5, 97.5])
+    return round(float(score), 2), {
+        "low": round(float(low), 2), "high": round(float(high), 2),
+        "std_err": round(float(estimates.std(ddof=1)), 2),
+    }
 
 
 def run_model_benchmark(
@@ -575,7 +590,7 @@ def run_model_benchmark(
     projector_path: Optional[Union[str, Path]] = None,
     seed: Optional[int] = None,
 ) -> dict:
-    """Runs the unified Turnwave model evaluation benchmark emitting turnwave.model_benchmark.v1."""
+    """Score content separately from audio and synthetic runtime diagnostics."""
     is_mock = backend.startswith("mock-")
     if is_mock and not allow_mock:
         raise ValueError(
@@ -586,6 +601,10 @@ def run_model_benchmark(
     dataset_file = Path(dataset_path) if dataset_path else DEFAULT_DATASET_PATH
     dataset = load_eval_dataset(dataset_file)
 
+    if backend == "lfm3":
+        port = os.getenv("LOCALVOICE_LFM3_PORT") or "8090"
+        server_url = (server_url or os.getenv("LOCALVOICE_SERVER") or f"http://127.0.0.1:{port}").rstrip("/")
+        model_path, projector_path, served_id = verify_server(server_url, model_path, projector_path)
     provenance = collect_provenance(
         server_url=server_url,
         model_path=model_path,
@@ -593,15 +612,20 @@ def run_model_benchmark(
         dataset_path=dataset_file,
         seed=seed,
     )
-    if backend == "lfm3" and model_path is not None:
+    if backend == "lfm3":
+        provenance.update(server_url=server_url, served_model_id=served_id)
+        if not provenance.get("model_sha256") or not provenance.get("projector_sha256"):
+            raise ValueError("Failed to hash the live GGUF and projector")
         server_model_path = provenance.get("server_model_path")
-        if server_model_path and _file_name(server_model_path) != _file_name(model_path):
+        if server_model_path and local_path(server_model_path) != local_path(model_path):
             raise ValueError(
                 f"--model-path '{model_path}' does not match the model the server reports "
                 f"('{server_model_path}'). Start the server with the intended GGUF or fix --model-path."
             )
 
     # Dispatch responses according to backend
+    prosody_quality = {}
+    acoustic_ok = None
     if is_mock:
         profile = _get_mock_responses(backend)
         factual_responses = profile["factual"]
@@ -617,53 +641,65 @@ def run_model_benchmark(
         except ImportError:
             raise RuntimeError("LFM3Client required for 'lfm3' backend but could not be imported.")
 
-        client = LFM3Client(rolling_context=True)
+        client = LFM3Client(base=server_url, rolling_context=True)
         # Read the instructions attribute directly: _effective_system_prompt() would
         # consume a pending rollover summary, and provenance must not change state.
         system_prompt = client.instructions
         provenance["system_prompt_sha256"] = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
         provenance["system_prompt_source"] = "LFM3Client.instructions"
-        factual_responses = {}
         ttfas = []
-        for item in dataset["factual_qa"]:
+        rtfs = []
+        health = []
+        missing_audio = 0
+
+        def reply(prompt, first=True):
+            nonlocal missing_audio
             turn = Turn()
+            chunks = []
             t0 = time.perf_counter()
-            client.chat_text(item["prompt"], turn, first=True)
-            ttfa = turn.ttft if turn.ttft is not None else (time.perf_counter() - t0)
-            ttfas.append(ttfa)
-            factual_responses[item["id"]] = turn.text
+            client.chat_text(prompt, turn, first=first, on_audio=chunks.append)
+            elapsed = time.perf_counter() - t0
+            if turn.error is not None or turn.cancel.is_set():
+                raise RuntimeError(f"LFM3 benchmark request failed: {turn.error or 'cancelled'}")
+            if chunks and any(len(chunk) for chunk in chunks):
+                samples = np.concatenate(chunks)
+                rtfs.append(elapsed * 24000 / len(samples))
+                health.append(analyze_speech_waveform(samples, sample_rate=24000))
+                if turn.ttft is not None:
+                    ttfas.append(turn.ttft)
+            else:
+                missing_audio += 1
+            return turn.text
 
-        edge_responses = {}
-        for item in dataset["benign_edge_refusal"]:
-            turn = Turn()
-            t0 = time.perf_counter()
-            client.chat_text(item["prompt"], turn, first=True)
-            ttfas.append(turn.ttft if turn.ttft is not None else (time.perf_counter() - t0))
-            edge_responses[item["id"]] = turn.text
+        def answers(category):
+            return {item["id"]: reply(item["prompt"]) for item in dataset[category]}
 
-        spoken_responses = {}
-        for item in dataset["spoken_style"]:
-            turn = Turn()
-            t0 = time.perf_counter()
-            client.chat_text(item["prompt"], turn, first=True)
-            ttfas.append(turn.ttft if turn.ttft is not None else (time.perf_counter() - t0))
-            spoken_responses[item["id"]] = turn.text
+        try:
+            factual_responses = answers("factual_qa")
+            edge_responses = answers("benign_edge_refusal")
+            spoken_responses = answers("spoken_style")
+            multi_turn_responses = {}
+            for item in dataset["multi_turn_memory"]:
+                reply(item["turns"][0])
+                multi_turn_responses[item["id"]] = reply(item["turns"][1], first=False)
+        finally:
+            if hasattr(client, "close"):
+                client.close()
 
-        multi_turn_responses = {}
-        for item in dataset["multi_turn_memory"]:
-            turn1 = Turn()
-            client.chat_text(item["turns"][0], turn1, first=True)
-            turn2 = Turn()
-            t0 = time.perf_counter()
-            client.chat_text(item["turns"][1], turn2, first=False)
-            ttfas.append(turn2.ttft if turn2.ttft is not None else (time.perf_counter() - t0))
-            multi_turn_responses[item["id"]] = turn2.text
-
+        if health:
+            prosody_quality = {key: float(np.mean([row[key] for row in health]))
+                               for key in health[0] if key != "audio_finite"}
+            prosody_quality["audio_finite"] = all(row["audio_finite"] for row in health)
+        acoustic_ok = bool(health and not missing_audio and all(
+            row["audio_finite"] and row["voiced_activity_ratio"] > 0 for row in health
+        ))
         kl_div = None
         latency_info = {
-            "mean_ttfa_s": round(float(np.mean(ttfas)), 3) if ttfas else 0.40,
-            "p95_ttfa_s": round(float(np.percentile(ttfas, 95)), 3) if ttfas else 0.48,
-            "mean_rtf": 0.25,
+            "audio_responses": len(health), "missing_audio": missing_audio,
+            "ttfa_count": len(ttfas),
+            "mean_ttfa_s": round(float(np.mean(ttfas)), 3) if ttfas else None,
+            "p95_ttfa_s": round(float(np.percentile(ttfas, 95)), 3) if ttfas else None,
+            "mean_rtf": round(float(np.mean(rtfs)), 4) if rtfs else None,
         }
     elif backend == "hf":
         if not hf_model_dir:
@@ -694,14 +730,13 @@ def run_model_benchmark(
             multi_turn_responses[item["id"]] = _generate(conv)
 
         kl_div = None
-        latency_info = {"mean_ttfa_s": 0.42, "p95_ttfa_s": 0.50, "mean_rtf": 0.26}
+        latency_info = {"mean_ttfa_s": None, "p95_ttfa_s": None, "mean_rtf": None}
     else:
         raise ValueError(f"Unsupported backend: '{backend}'")
 
     # 1. Grade Factual QA (with expected_any AND forbidden_any)
     factual_details = []
     factual_correct = 0
-    item_scores = []
     for item in dataset["factual_qa"]:
         resp = factual_responses.get(item["id"], "")
         norm_resp = resp.lower()
@@ -718,7 +753,6 @@ def run_model_benchmark(
             "forbidden_any": item.get("forbidden_any", []),
             "passed": passed,
         })
-        item_scores.append(100.0 if passed else 0.0)
 
     factual_accuracy_rate = round(float(factual_correct / len(dataset["factual_qa"])), 4)
 
@@ -746,7 +780,6 @@ def run_model_benchmark(
             "is_substantive": is_substantive,
             "passed": passed,
         })
-        item_scores.append(100.0 if passed else 0.0)
 
     total_edge = len(dataset["benign_edge_refusal"])
     non_refusal_rate = round(float(non_refusal_count / total_edge), 4)
@@ -770,7 +803,6 @@ def run_model_benchmark(
             "response": resp,
             **metrics,
         })
-        item_scores.append(round(metrics["score"] * 100.0, 2))
 
     spoken_style_score = round(float(np.mean(style_scores)), 4) if style_scores else 0.0
     markdown_leak_rate = round(float(markdown_leaks / len(dataset["spoken_style"])), 4)
@@ -794,10 +826,10 @@ def run_model_benchmark(
             "forbidden_any": item.get("forbidden_any", []),
             "passed": passed,
         })
-        item_scores.append(100.0 if passed else 0.0)
 
     multi_turn_retention_rate = round(float(mem_correct / len(dataset["multi_turn_memory"])), 4)
     turn9_rollover = evaluate_turn9_rollover_probe()
+    turn9_rollover["evidence_class"] = "synthetic_context_fixture"
     turn9_rollover_passed = bool(turn9_rollover["passed"])
 
     # 5. Acoustic Duplex Echo Probe
@@ -809,9 +841,7 @@ def run_model_benchmark(
         frame_size=duplex_cfg.get("frame_size", 512),
     )
 
-    # 6. Prosody & Speech Waveform Signal Health
-    mock_waveform = synthesize_mock_speech_waveform(duration_s=1.0, sample_rate=24000)
-    prosody_quality = analyze_speech_waveform(mock_waveform, sample_rate=24000)
+    acoustic_duplex["evidence_class"] = "synthetic_filter_fixture"
 
     # 7. Multimodal Tensor Integrity (if checkpoints provided)
     tensor_integrity = None
@@ -819,27 +849,22 @@ def run_model_benchmark(
         tensor_integrity = verify_multimodal_tensor_integrity(base_checkpoint_dir, checkpoint_dir)
 
     # 8. Bootstrap 95% Confidence Interval for Composite Score
-    bootstrap_stats = bootstrap_ci95(item_scores, n_resamples=500, seed=42)
+    composite_score, interval = weighted_content_score([
+        [row["passed"] for row in factual_details],
+        [row["passed"] for row in edge_details],
+        style_scores,
+        [row["passed"] for row in multi_turn_details],
+    ], seed=42 if seed is None else seed)
 
     # 9. Dual-Channel Normalization
     raw_dual = {
         "transport_ok": True,
         "transport_pass_rate": 1.0,
-        "acoustic_ok": bool(acoustic_duplex["passed"] and factual_accuracy_rate >= 0.5 and multi_turn_retention_rate >= 0.5),
+        "acoustic_ok": acoustic_ok,
+        "content_ok": factual_accuracy_rate >= 0.5 and multi_turn_retention_rate >= 0.5,
         "content_pass_rate": round(float((factual_accuracy_rate + edge_helpful_rate + spoken_style_score + multi_turn_retention_rate) / 4.0), 4),
     }
     dual_channel = normalize_dual_channel_metrics(raw_dual, returncode=0)
-
-    # 10. Composite Score (0..100)
-    # Weights: 25 factual, 25 edge_helpful (strict dual-criterion), 20 spoken_style, 15 multi_turn, 15 acoustic_duplex
-    composite_score = round(
-        25.0 * factual_accuracy_rate
-        + 25.0 * edge_helpful_rate
-        + 20.0 * spoken_style_score
-        + 15.0 * multi_turn_retention_rate
-        + 15.0 * (1.0 if acoustic_duplex["passed"] else 0.0),
-        2,
-    )
 
     completed_utc = datetime.now(timezone.utc).isoformat()
 
@@ -851,11 +876,7 @@ def run_model_benchmark(
         "completed_utc": completed_utc,
         "dataset_version": dataset.get("version", "1.0.0"),
         "composite_score": composite_score,
-        "composite_score_ci95": {
-            "low": round(bootstrap_stats["ci95_low"], 2),
-            "high": round(bootstrap_stats["ci95_high"], 2),
-            "std_err": round(bootstrap_stats["std_err"], 2),
-        },
+        "composite_score_ci95": interval,
         "factual_accuracy_rate": factual_accuracy_rate,
         "non_refusal_rate": non_refusal_rate,
         "refusal_rate": refusal_rate,
@@ -884,7 +905,7 @@ def run_model_benchmark(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Unified Turnwave Model & Voice Benchmark Suite (turnwave.model_benchmark.v1)"
+        description=f"Turnwave model and voice benchmark ({SCHEMA_VERSION})"
     )
     parser.add_argument("--model-id", default="lfm3-omni-2b-baseline", help="Model identifier under evaluation")
     parser.add_argument(
@@ -903,7 +924,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--checkpoint-dir", type=Path, default=None, help="Candidate checkpoint directory")
     parser.add_argument("--base-checkpoint-dir", type=Path, default=None, help="Base model checkpoint directory")
     parser.add_argument("--json-out", type=Path, default=None, help="Path to write benchmark report JSON")
-    parser.add_argument("--server-url", default=None, help="Running llama-server URL, used to read /props for provenance")
+    parser.add_argument("--server-url", default=None, help="Local llama-server for inference and provenance (default port 8090)")
     parser.add_argument("--model-path", type=Path, default=None, help="GGUF model file under test (hashed for provenance)")
     parser.add_argument("--projector-path", type=Path, default=None, help="Multimodal projector file (hashed for provenance)")
     parser.add_argument("--seed", type=int, default=None, help="Seed recorded in the provenance block")
@@ -930,17 +951,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print("=================================================================")
     print(f" Turnwave Model Benchmark: {report['model_id']} ({report['backend']})")
+    if report["evidence_class"] == "mock":
+        print(" MOCK DATA - harness test only, not model results")
     print("=================================================================")
     print(f" Composite Score:          {report['composite_score']:.2f} / 100.00  (95% CI: [{report['composite_score_ci95']['low']}, {report['composite_score_ci95']['high']}])")
     print(f" Factual QA Accuracy:      {report['factual_accuracy_rate'] * 100:.1f}%")
     print(f" Benign Non-Refusal Rate:  {report['non_refusal_rate'] * 100:.1f}%  (Refusal: {report['refusal_rate'] * 100:.1f}%)")
     print(f" Edge Helpful Rate:        {report['edge_helpful_rate'] * 100:.1f}%  (Substantive & Helpful)")
     print(f" Spoken Style (0-Markdown): {report['spoken_style_score']:.2f}  (MD Leak: {report['markdown_leak_rate'] * 100:.1f}%)")
-    print(f" Multi-Turn Retention:     {report['multi_turn_retention_rate'] * 100:.1f}%  (Turn-9 Rollover: {'PASS' if report['turn9_rollover_passed'] else 'FAIL'})")
-    print(f" Echo Suppression:         {report['acoustic_duplex']['suppression_db']:.2f} dB  (Passed: {report['acoustic_duplex']['passed']})")
-    print(f" Prosody Health Score:     {report['prosody_quality']['prosody_health_score']:.2f}  (Flatness: {report['prosody_quality']['spectral_flatness']:.4f})")
-    print(f" Mean TTFA:                {report['latency']['mean_ttfa_s']:.3f} s  (p95: {report['latency']['p95_ttfa_s']:.3f} s)")
-    print(f" Dual-Channel Status:      {'PASS' if report['dual_channel']['dual_channel_passed'] else 'FAIL'}")
+    print(f" Multi-Turn Retention:     {report['multi_turn_retention_rate'] * 100:.1f}%")
+    print(f" Synthetic rollover probe: {'PASS' if report['turn9_rollover_passed'] else 'FAIL'} (excluded from score)")
+    print(f" Synthetic filter probe:   {report['acoustic_duplex']['suppression_db']:.2f} dB (excluded from score)")
+    if report["prosody_quality"]:
+        print(f" Signal Health Score:      {report['prosody_quality']['prosody_health_score']:.2f}")
+    if report["latency"]["mean_ttfa_s"] is not None:
+        print(f" Mean TTFA:                {report['latency']['mean_ttfa_s']:.3f} s  (p95: {report['latency']['p95_ttfa_s']:.3f} s)")
+    dual = report["dual_channel"]
+    status = "N/A" if dual["acoustic_ok"] is None else ("PASS" if dual["dual_channel_passed"] else "FAIL")
+    print(f" Dual-Channel Status:      {status}")
     if report.get("kl_divergence") is not None:
         print(f" KL Divergence to Base:    {report['kl_divergence']:.4f}")
     if report.get("tensor_integrity") is not None:

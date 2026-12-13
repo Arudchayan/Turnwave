@@ -51,7 +51,7 @@ RQ3–RQ4 (phase 3), and only then fine-tune whatever survived (phase 4).
 | :--- | :--- |
 | "Heretic removes refusals" | Colab: 24/25 → 0/25 on a 25-prompt keyword-marker scorer. `EVALUATION.md` shows marker counts move with the token cap and are not refusal rates. The one judged comparison (XSTest, 32 unsafe prompts, earlier 5-trial candidate) found 24 vs. 22 refusals, McNemar `p = 0.625`. |
 | "Editing only the text backbone leaves speech untouched" | Only that audio-module tensors are bit-identical. The backbone still consumes audio embeddings and produces audio tokens. The single behavioural check (20 LibriSpeech clips) gave 6.18% vs. 7.51% WER, too small to call either way. |
-| "The model suite scores models" | Every suite score so far came from hand-written `mock-*` profiles. Its acoustic dimension scores a synthesized waveform and hardcodes `mean_rtf = 0.25` for every backend. |
+| "The model suite scores models" | Historical mock profiles are harness tests only. [Suite v2](EVALUATION.md#model-suite-v2) separates synthetic diagnostics and measures LFM3 audio. A verified live baseline is still required. |
 | "Barge-in can be fixed with a gate" | VAD sensitivity, echo correlation and ASR-text gates all failed, on two synthesized voices and one simulated echo path. |
 | "Smaller files will fix memory" | The Q4_K_M model is already 1,049 MB. Peak VRAM was 3.69–3.76 GB across contexts; 1280 → 1024 context saved about 2 MiB. No measured app run has used `MMOFFLOAD=0`. |
 | "The thermal governor and rolling context work" | Unit-tested only. Neither has been measured on real heat or a real multi-turn conversation. |

@@ -47,6 +47,12 @@ configuration, then runs locally with ONNX Runtime.
 
 ### Cloud conversation and search
 
+The Windows launcher clears `LOCALVOICE_AGENT` but preserves
+`LOCALVOICE_UNDERNEATH`. In JARVIS tools mode, configuring `opencode-go`,
+`opencode-zen` or `custom` there lets a keyword-based router send search
+and harder questions to that provider. The same text and search disclosures
+below apply. Leave the variable unset to disable this route.
+
 When `LOCALVOICE_AGENT=opencode-go`, `opencode-zen` or `custom` is active, the
 recognized request text and recent conversation are sent to that provider. The
 prompt can also include:

@@ -247,7 +247,24 @@ if (-not $NoServer -and -not (Test-VoiceServer)) {
     }
     Write-Host 'Voice server ready.'
 } elseif (Test-VoiceServer) {
+    $expectedModel = "$repo/models/LFM3-Omni-2B-GGUF/LFM3-Omni-2B-Q4_K_M.gguf"
+    $expectedProjector = "$repo/models/LFM3-Omni-2B-GGUF/mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+    if ($Heretic -or $Strong) {
+        $expectedModel = $env:LOCALVOICE_LFM3_RESEARCH_MODEL
+        $expectedProjector = $env:LOCALVOICE_LFM3_RESEARCH_PROJECTOR
+    }
+    Push-Location $repo
+    try {
+        python -m benchmarks.live_server $env:LOCALVOICE_SERVER $expectedModel $expectedProjector
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Cannot verify the selected model. Stop the existing server and restart the launcher.'
+        }
+    } finally {
+        Pop-Location
+    }
     Write-Host "Reusing the already-running voice server; its loaded context is unchanged (restart it to apply $ContextSize tokens)."
+} else {
+    throw "No healthy voice server at $health. Start it before using -NoServer."
 }
 
 $gpu = & nvidia-smi --query-gpu=memory.used,memory.free,temperature.gpu --format=csv,noheader 2>$null

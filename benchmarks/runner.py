@@ -31,29 +31,26 @@ def normalize_dual_channel_metrics(raw_report: dict | None = None, *, returncode
     else:
         transport_pass_rate = 1.0 if transport_ok else 0.0
 
-    if "acoustic_ok" in raw_report:
-        acoustic_ok = bool(raw_report["acoustic_ok"])
-    elif "content_ok" in raw_report:
-        acoustic_ok = bool(raw_report["content_ok"])
-    elif "all_passed" in raw_report:
-        acoustic_ok = bool(raw_report["all_passed"])
-    else:
-        acoustic_ok = bool(returncode == 0 and transport_ok)
-
-    if "content_pass_rate" in raw_report:
-        content_pass_rate = float(raw_report["content_pass_rate"])
-    elif "pass_rate" in raw_report:
-        content_pass_rate = float(raw_report["pass_rate"])
-    else:
-        content_pass_rate = 1.0 if acoustic_ok else 0.0
-
-    dual_channel_passed = bool(transport_ok and acoustic_ok)
+    # A successful process exit does not grade the response.
+    acoustic_ok = raw_report.get("acoustic_ok")
+    content_pass_rate = raw_report.get("content_pass_rate", raw_report.get("pass_rate"))
+    if content_pass_rate is not None:
+        content_pass_rate = float(content_pass_rate)
+        if not 0 <= content_pass_rate <= 1:
+            raise ValueError("Content pass rate must be between zero and one")
+    content_ok = raw_report.get("content_ok", raw_report.get("all_passed"))
+    if content_ok is None:
+        content_ok = content_pass_rate == 1.0
+    dual_channel_passed = (
+        returncode == 0 and transport_ok and acoustic_ok is True
+        and content_ok is True and content_pass_rate != 0
+    )
 
     return {
         "transport_ok": bool(transport_ok),
         "transport_pass_rate": round(float(transport_pass_rate), 4),
-        "acoustic_ok": bool(acoustic_ok),
-        "content_pass_rate": round(float(content_pass_rate), 4),
+        "acoustic_ok": acoustic_ok,
+        "content_pass_rate": None if content_pass_rate is None else round(content_pass_rate, 4),
         "dual_channel_passed": dual_channel_passed,
     }
 
