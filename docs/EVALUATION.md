@@ -627,4 +627,3 @@ download terms are separate from the project license. Next, use a wider,
 diverse evaluation including spontaneous speech and a properly consented
 paired comparison with the affected microphone; the current evidence does not
 identify a reliable ASR fix for the reported recognition problem.
-

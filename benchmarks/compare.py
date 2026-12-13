@@ -316,8 +316,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     markdown_leaderboard = format_markdown_leaderboard(comparison)
     # Redirected Windows output may be CP1252. Keep the saved Markdown UTF-8.
-    encoding = sys.stdout.encoding or "utf-8"
-    print(markdown_leaderboard.encode(encoding, errors="replace").decode(encoding))
+    if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+        print(markdown_leaderboard.replace("★", "*").replace("—", "-")
+              .encode(sys.stdout.encoding, errors="replace").decode(sys.stdout.encoding))
+    else:
+        print(markdown_leaderboard)
 
     if args.markdown_out:
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
