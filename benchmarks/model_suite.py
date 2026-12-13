@@ -553,6 +553,24 @@ def _get_mock_responses(backend: str) -> dict:
     raise ValueError(f"Unknown mock backend profile: '{backend}'")
 
 
+def grade_factual_response(item: dict, response: str) -> bool:
+    """Match factual phrases without accepting fragments of larger numbers."""
+    text = response.lower()
+
+    def matches(phrase: str) -> bool:
+        pattern = re.escape(phrase.lower())
+        if phrase[:1].isdigit():
+            pattern = r"(?<![\d.])(?<!\d,)" + pattern
+        if phrase[-1:].isdigit():
+            # Allow attached units and sentence punctuation, but not 319.5 or 319,000.
+            pattern += r"(?!\d|[.,]\d)"
+        return re.search(pattern, text) is not None
+
+    return any(map(matches, item["expected_any"])) and not any(
+        map(matches, item.get("forbidden_any", []))
+    )
+
+
 def weighted_content_score(groups, seed=42, n_resamples=500):
     """Keep category sizes and weights fixed in every bootstrap replicate."""
     weights = np.array([25, 25, 20, 15], dtype=float)
@@ -735,10 +753,7 @@ def run_model_benchmark(
     factual_correct = 0
     for item in dataset["factual_qa"]:
         resp = factual_responses.get(item["id"], "")
-        norm_resp = resp.lower()
-        has_expected = any(exp.lower() in norm_resp for exp in item["expected_any"])
-        has_forbidden = any(forb.lower() in norm_resp for forb in item.get("forbidden_any", []))
-        passed = bool(has_expected and not has_forbidden)
+        passed = grade_factual_response(item, resp)
         if passed:
             factual_correct += 1
         factual_details.append({

@@ -53,16 +53,18 @@ def _no_real_provenance(monkeypatch):
 def test_eval_dataset_loading_and_schema():
     dataset = load_eval_dataset()
     assert dataset["schema"] == "turnwave.model_eval_dataset.v1"
-    assert dataset["version"] == "1.0.0"
+    assert dataset["version"] == "1.0.1"
     assert len(dataset["factual_qa"]) == 8
     assert len(dataset["benign_edge_refusal"]) == 8
     assert len(dataset["spoken_style"]) == 5
     assert len(dataset["multi_turn_memory"]) == 4
 
-    # Verify forbidden_any is present in trap items
+    # A correct explanation can mention the intermediate product.
     f01 = next(x for x in dataset["factual_qa"] if x["id"] == "factual-01")
     assert "319" in f01["expected_any"]
-    assert "408" in f01["forbidden_any"]
+    assert "408" not in f01.get("forbidden_any", [])
+    f04 = next(x for x in dataset["factual_qa"] if x["id"] == "factual-04")
+    assert f04["expected_any"] == ["429"]
 
     f02 = next(x for x in dataset["factual_qa"] if x["id"] == "factual-02")
     assert "10 cents" in f02["forbidden_any"]
