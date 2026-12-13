@@ -1,6 +1,9 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -258,3 +261,77 @@ def test_load_manifest_resolves_relative(tmp_path):
     (tmp_path / 'm.json').write_text(json.dumps([{'id': 'a', 'wav': 'a.wav'}]))
     clips = soak.load_manifest(tmp_path / 'm.json')
     assert Path(clips[0]['wav']) == tmp_path / 'a.wav'
+
+
+@pytest.fixture
+def fake_cli(tmp_path, monkeypatch):
+    from benchmarks import live_server, provenance
+
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+    manifest = tmp_path / 'clips.json'
+    manifest.write_text(json.dumps(CLIPS))
+    for clip in CLIPS:
+        (tmp_path / clip['wav']).write_bytes(clip['id'].encode())
+    model, projector = tmp_path / 'actual.gguf', tmp_path / 'actual-proj.gguf'
+    model.write_bytes(b'actual model')
+    projector.write_bytes(b'actual projector')
+    out = tmp_path / 'report.json'
+    args = ['--url', 'ws://127.0.0.1:8091/v1/realtime', '--model-path', 'requested.gguf',
+            '--projector-path', 'requested-proj.gguf', '--manifest', str(manifest),
+            '--governor', 'off', '--turns', '9', '--out', str(out)]
+    client = FakeClient()
+    monkeypatch.setitem(sys.modules, 'client', SimpleNamespace(Turn=FakeTurn))
+    monkeypatch.setitem(sys.modules, 'realtime_client', SimpleNamespace(
+        CHAT_SYS='Initial instructions', RealtimeClient=lambda **kwargs: client))
+    monkeypatch.setitem(sys.modules, 'system_health', SimpleNamespace(
+        snapshot=lambda *args, **kwargs: hot_snap(50), thermal_governor_advice=advice_by_temp))
+
+    def verify(url, requested, requested_proj):
+        assert (url, requested, requested_proj) == (
+            'http://127.0.0.1:8091', 'requested.gguf', 'requested-proj.gguf')
+        assert not client.calls
+        return model, projector, 'actual'
+
+    collect = provenance.collect_provenance
+
+    def offline_collect(**kwargs):
+        assert not client.calls
+        return collect(**kwargs, run=lambda *a, **kw: SimpleNamespace(returncode=1),
+                       fetch_json=lambda url: {'endpoint': url})
+
+    monkeypatch.setattr(live_server, 'verify_server', verify)
+    monkeypatch.setattr(provenance, 'collect_provenance', offline_collect)
+    return SimpleNamespace(args=args, client=client, out=out, model=model, projector=projector)
+
+
+def test_cli_model_mismatch_prevents_measurement(fake_cli, monkeypatch):
+    def mismatch(*args):
+        raise ValueError('wrong model')
+
+    monkeypatch.setattr('benchmarks.live_server.verify_server', mismatch)
+    with pytest.raises(ValueError, match='wrong model'):
+        soak.main(fake_cli.args)
+    assert not fake_cli.client.calls and not fake_cli.out.exists()
+
+
+@pytest.mark.parametrize('artifact', ['model', 'projector'])
+def test_cli_requires_live_hashes(fake_cli, artifact):
+    getattr(fake_cli, artifact).unlink()
+    with pytest.raises(ValueError, match=f'{artifact}_sha256'):
+        soak.main(fake_cli.args)
+    assert not fake_cli.client.calls and not fake_cli.out.exists()
+
+
+def test_cli_records_verified_provenance(fake_cli):
+    assert soak.main(fake_cli.args) == 0
+    report = json.loads(fake_cli.out.read_text())
+    evidence = report['provenance']
+    assert evidence['server_url'] == 'http://127.0.0.1:8091'
+    assert evidence['server_props']['endpoint'] == evidence['server_url'] + '/props'
+    assert evidence['served_model_id'] == 'actual'
+    assert evidence['model_sha256'] == hashlib.sha256(b'actual model').hexdigest()
+    assert evidence['projector_sha256'] == hashlib.sha256(b'actual projector').hexdigest()
+    assert evidence['system_prompt_sha256'] == hashlib.sha256(b'Initial instructions').hexdigest()
+    assert evidence['seed'] is None
+    assert evidence['clip_order'] == 'cyclic_manifest_order'
+    assert [row['prompt_id'] for row in report['rows']] == ['a', 'b'] * 4 + ['a']
