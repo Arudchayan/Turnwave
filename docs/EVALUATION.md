@@ -541,8 +541,8 @@ The authored short-turn labels express the experimenter's intended task, not spo
 
 ## Release validation on 2026-10-18
 
-This section is historical. The current suite count is recorded in the
-[README](../README.md#tests).
+These counts describe the October release. See [Tests](../README.md#tests)
+to run the current suite.
 
 The complete automated suite passed **390 tests** in the development checkout
 and **390 tests** in the separate public copy (Python 3.12). The evidence verifier,

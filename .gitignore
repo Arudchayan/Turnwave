@@ -40,6 +40,7 @@ transcript*.vtt
 /docs/*
 !/docs/ARCHITECTURE.md
 !/docs/CONVERSATION.md
+!/docs/CONFIGURATION.md
 !/docs/KNOWN_LIMITATIONS.md
 !/docs/PRIVACY.md
 !/docs/PUBLICATION.md

@@ -51,7 +51,7 @@ settings can be changed by restarting only `src/app.py`.
 |---|---|---|
 | Backend | `lfm3` | The 2B model; LFM2.5-Audio is legacy |
 | JARVIS | `-Jarvis` for tools/ASR | The default path keeps LFM3 direct audio; `-Jarvis` adds transcription, rolling history and deterministic tools |
-| Voice | LFM3's own | `-JarvisVoice` = Piper Alan; the launcher does not select Kokoro (see [README](../README.md#optional-cpu-voices-piper-and-kokoro)) |
+| Voice | LFM3's own | `-JarvisVoice` = Piper Alan; the launcher does not select Kokoro (see [optional CPU voices](CONFIGURATION.md#optional-cpu-voices)) |
 | Duplex | Launcher requests full duplex | The app downgrades to half duplex when measured echo cancellation is weak. `-HalfDuplex` keeps the microphone ignored during playback. Without the launcher, the app default remains half duplex |
 | Barge-in | Reversible floor while full duplex holds | Sustained speech ducks, then cancels, the reply. Weak echo cancellation drops back to the stop control |
 | Interruption policy | `reversible` | When capture is enabled, duck first; cancel only on sustained speech |
