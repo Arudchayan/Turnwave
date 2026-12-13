@@ -1,5 +1,45 @@
 # Experiment ledger
 
+## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
+
+Read-only local CPU scan of the unmodified HF checkpoint and separate codec.
+Account for all parameters, then compute full uncentered FP64 Gram spectra for
+the fixed seven matrices in `scripts/weight_lab_compression.py`. Report optimal
+weight-space reconstruction energy at 50%, 25%, and 16.22% factor-parameter budgets.
+No candidate, quality comparison, inference, or promotion is performed. No
+statistical hypothesis test is applicable to deterministic parameter accounting.
+Stop on non-finite values, unexpected negative Gram eigenvalues, or source changes.
+The scan does not establish whether any resulting architecture retains useful behavior.
+
+Result: 2,166,928,384 parameters in the main checkpoint, plus a 73,559,090-parameter
+codec. Keeping non-backbone components unchanged imposes a 773,831,986-parameter
+floor with codec; excluding vision still leaves 584,451,634 before language layers.
+Across the seven selected matrices, optimal rank approximations using about 25%
+of dense parameter storage retained 39.46–50.95% squared Frobenius energy
+(70.04–77.81% relative reconstruction error). The recorded run took 14.938 seconds,
+including hashing and spectra (initial header inventory precedes the timer). No baseline/candidate behavioral scores
+exist for this diagnostic, and no weights were changed or promoted.
+
+Records: `outputs/maintenance/compression-feasibility-2026-11-18.json` (including
+source model/codec and script hashes, settings, all spectra, and Git/hardware
+provenance); `benchmarks/notebooks/2026-11-18_compression_feasibility.ipynb`
+(executed saved-result validation with outputs).
+
+## 2026-11-18 — Weight Lab direction workflow (software smoke only)
+
+Browser discovery completed 2 CPU forwards; confirmation/control completed 36
+forwards across 12 arms on three reserved/control cases. All three no-op margin
+differences were exactly zero. These authored arithmetic inputs validate the
+software workflow, not an arithmetic improvement or a semantic mechanism.
+No weights were exported or promoted. Baseline-versus-candidate quality is **not
+established**. A fresh final browser run includes Git/hardware and weight-reader
+provenance plus exact-source matrix swaps; the earlier development run is retained.
+Both remain software validation evidence only.
+
+Records: `outputs/maintenance/weight-lab-direction-smoke-2026-11-18.json` contains
+verified local report sizes/hashes; the executed report-validation notebook is
+`benchmarks/notebooks/2026-11-18_weight_lab_direction_smoke.ipynb`.
+
 This ledger records what was tested, what happened, and what the evidence does
 not prove. Experiments below marked **draft** were run on the voice-agent
 feature branch and are not yet available on the default branch. The

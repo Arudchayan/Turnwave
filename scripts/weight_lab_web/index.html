@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Inspect local model weights and design isolated weight-space experiments without changing the original checkpoint.">
+  <title>Weight Lab / Turnwave</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="mast">
+    <a class="wordmark" href="/" aria-label="Weight Lab home"><span class="mark" aria-hidden="true">W</span>Weight Lab <span class="brand">/ Turnwave</span></a>
+    <span class="safety">Local CPU <span aria-hidden="true">/</span> Originals read-only</span>
+  </header>
+  <main class="shell">
+    <div class="intro">
+      <div>
+        <h1>Weights, signals, and controlled edits.</h1>
+        <p>Inspect fixed parameters. Trace input-dependent signals. Keep the distinction visible.</p>
+      </div>
+      <a href="https://github.com/Zehong-Wang/Awesome-Weight-Space-Learning" target="_blank" rel="noreferrer">Research reading list</a>
+    </div>
+    <section class="sources" aria-label="Checkpoint selection">
+      <div class="field"><label for="base">Reference checkpoint</label><select id="base" name="base"><option>Discovering local checkpoints…</option></select></div>
+      <div class="field"><label for="candidate">Compare against</label><select id="candidate" name="candidate"><option value="">Weights only (no delta)</option></select></div>
+      <div class="source-actions"><button type="button" id="compare" class="quiet">Compare all tensors</button><button type="button" id="audit" class="quiet">Audit reference</button></div>
+      <p id="source-note" class="subtle">Reading headers only. Tensor values are loaded when you run a probe.</p>
+    </section>
+    <div id="status" role="status" aria-live="polite" class="status"><span id="status-text">Discovering checkpoints…</span><progress id="progress" max="1" value="0" hidden></progress><a id="download" hidden download>Download JSON</a></div>
+    <div class="view-tabs" role="tablist" aria-label="Research view">
+      <button type="button" id="weights-tab" role="tab" aria-selected="true" aria-controls="weights-view">Weight geometry</button>
+      <button type="button" id="activations-tab" role="tab" aria-selected="false" aria-controls="activations-view" tabindex="-1">Activation traces</button>
+      <button type="button" id="studies-tab" role="tab" aria-selected="false" aria-controls="studies-view" tabindex="-1">Direction studies</button>
+    </div>
+    <section class="model-map" aria-labelledby="model-map-title">
+      <div class="section-heading">
+        <h2 id="model-map-title">Inside the checkpoint</h2>
+        <span id="map-evidence" class="tag">Structure only</span>
+      </div>
+      <div class="model-path" aria-label="Text processing path">
+        <div><strong>Token embeddings</strong><span>Fixed lookup weights</span></div>
+        <div class="backbone-path"><strong>Language backbone</strong><span id="path-layer-count">Reading configuration…</span></div>
+        <div><strong>Final normalization</strong><span>No decoding in a trace</span></div>
+      </div>
+      <div class="map-heading">
+        <p id="map-note">Layer types come from the checkpoint configuration. No activity has been measured.</p>
+        <div class="map-legend"><span>Conv</span><span>Full attention</span><span>Sliding attention</span></div>
+      </div>
+      <div id="layer-map" class="layer-map" aria-label="Select a language layer"></div>
+      <p class="protected-path">Audio encoder, vision encoder, projectors, and speech decoder are separate components. Text traces do not measure them.</p>
+    </section>
+    <section id="studies-view" role="tabpanel" aria-labelledby="studies-tab" hidden>
+      <div class="study-heading">
+        <div>
+          <h2>From a weight direction to a testable effect</h2>
+          <p>Lock a question and test cases before measuring. Geometry, sensitivity, and intervention evidence stay separate.</p>
+        </div>
+        <button type="button" id="study-new" class="quiet">New study</button>
+      </div>
+      <div class="study-history-row">
+        <label for="study-history">Study ledger</label>
+        <select id="study-history" name="study-history"><option value="">Choose a saved study</option></select>
+        <span id="study-state" class="tag">Unregistered draft</span>
+      </div>
+      <div id="study-message" role="status" aria-live="polite" class="study-message"></div>
+      <div class="study-layout">
+        <div class="study-plan">
+          <div class="section-heading"><h3>1. Define the protocol</h3><span id="study-lock-label" class="subtle">Editable until registration</span></div>
+          <label for="study-title">Study title</label>
+          <input id="study-title" name="study-title" type="text" maxlength="120" placeholder="A specific question, not an assumed answer">
+          <label for="study-hypothesis">Hypothesis and scope</label>
+          <textarea id="study-hypothesis" name="study-hypothesis" rows="3" maxlength="1200" placeholder="Which token preference do you expect this edit to change, and what would contradict that expectation?"></textarea>
+          <label for="study-matrix">Output matrix</label>
+          <select id="study-matrix" name="study-matrix"></select>
+          <p id="study-models" class="subtle">Uses the reference and comparison selected above.</p>
+          <div class="study-numbers">
+            <div><label for="study-rank">SVD rank</label><input id="study-rank" name="study-rank" type="number" min="1" max="8" value="4"></div>
+            <div><label for="study-direction">Direction (1-based)</label><input id="study-direction" name="study-direction" type="number" min="1" max="8" value="1"></div>
+            <div><label for="study-seed">Seed</label><input id="study-seed" name="study-seed" type="number" min="0" max="4294967295" value="42"></div>
+            <div><label for="study-epsilon">Local step ε</label><input id="study-epsilon" name="study-epsilon" type="number" min="0.02" max="0.25" step="0.01" value="0.1"></div>
+            <div><label for="study-dose">Test dose α</label><input id="study-dose" name="study-dose" type="number" min="0.1" max="1" step="0.1" value="0.5"></div>
+          </div>
+          <h3 class="study-cases-heading">Declare the cases</h3>
+          <p class="subtle">Four to eight distinct raw-text prompts. Each target and alternative must tokenize to one token. Keep confirmation cases separate from discovery; this is not a broad capability benchmark.</p>
+          <div id="study-cases"></div>
+          <div class="study-draft-actions">
+            <button type="button" id="study-add" class="quiet">Add case</button>
+            <button type="button" id="study-example" class="quiet">Load arithmetic smoke cases</button>
+          </div>
+          <label class="confirm"><input type="checkbox" id="study-register-consent">Save these prompts and lock this protocol locally. No inference yet.</label>
+          <button type="button" id="study-register">Register immutable protocol</button>
+          <p class="subtle">Registration here is a timestamped local plan, not a public scientific pre-registration. Editing a locked plan requires a new study.</p>
+          <details class="study-protocol-details">
+            <summary>Protocol, checkpoint selection, and hash</summary>
+            <pre id="study-protocol">No protocol has been registered.</pre>
+          </details>
+        </div>
+        <div class="study-work">
+          <div class="section-heading"><h3>2. Run the planned stages</h3><span class="tag">CPU / original weights read-only</span></div>
+          <ol class="study-stages" id="study-stages">
+            <li>Register protocol</li><li>Discovery inputs</li><li>Reserved confirmation + control</li>
+          </ol>
+          <label class="confirm"><input type="checkbox" id="study-run-consent">Allow CPU inference and local storage for this stage.</label>
+          <div class="study-run-actions">
+            <button type="button" id="study-discovery" disabled>Run discovery</button>
+            <button type="button" id="study-confirmation" class="quiet" disabled>Run confirmation + control</button>
+            <button type="button" id="study-cancel" class="quiet" disabled>Stop CPU run</button>
+          </div>
+          <p id="study-budget" class="subtle">Discovery uses two forwards per discovery case. Confirmation uses twelve arms per reserved/control case, with a 15-minute limit and an explicit stop control.</p>
+          <div class="study-run-list">
+            <label for="study-runs">Run history (failures and reruns retained)</label>
+            <select id="study-runs" name="study-runs"><option value="">No completed run selected</option></select>
+          </div>
+          <div id="study-empty" class="study-empty">
+            <h3>No effects have been measured.</h3>
+            <p>Discovery measures singular-direction response on actual module inputs. Confirmation checks finite-step sensitivity, a random control, and matrix swaps in both model backgrounds.</p>
+            <p>These methods can support a narrowly stated effect. They cannot automatically label “reasoning weights” or prove a natural mechanism.</p>
+          </div>
+          <div id="study-results" hidden>
+            <div class="section-heading"><h3 id="study-result-title"></h3><span id="study-evidence" class="tag"></span></div>
+            <p id="study-result-scope" class="subtle"></p>
+            <div class="study-result-tabs">
+              <label for="study-case-focus">Case focus</label>
+              <select id="study-case-focus" name="study-case-focus"></select>
+            </div>
+            <div id="study-input-figures">
+              <figure>
+                <h3>Direction response by prompt token</h3>
+                <canvas id="study-response-map" role="img" aria-label="Fixed-input singular-direction response RMS by token"></canvas>
+                <figcaption id="study-response-caption"></figcaption>
+              </figure>
+              <figure>
+                <h3>Extracted delta singular values</h3>
+                <canvas id="study-spectrum" role="img" aria-label="Approximate singular value by extracted direction"></canvas>
+                <figcaption id="study-spectrum-caption"></figcaption>
+              </figure>
+            </div>
+            <details class="study-protocol-details">
+              <summary>Exact per-token direction measurements</summary>
+              <p class="subtle">Signed coefficient is σᵢ(vᵢᵀh). Response RMS includes the output vector. Signs use a deterministic SVD convention, not a semantic polarity.</p>
+              <div class="table-wrap"><table>
+                <thead><tr><th scope="col">Token</th><th scope="col">Direction</th><th scope="col">Signed coefficient</th><th scope="col">Response RMS</th></tr></thead>
+                <tbody id="study-token-values"></tbody>
+              </table></div>
+            </details>
+            <p id="study-normalization" class="study-caution"></p>
+            <div id="study-confirmation-results" hidden>
+              <figure>
+                <h3>Finite-step score versus local Taylor estimate</h3>
+                <canvas id="study-dose-chart" role="img" aria-label="Observed logit-margin effect and first-order finite-difference estimate by edit coefficient"></canvas>
+                <figcaption>Solid: measured score change. Dashed: ε central-difference prediction. This is not an autograd derivative; BF16 rounding can dominate small steps.</figcaption>
+              </figure>
+              <dl class="study-readouts" id="study-sensitivity"></dl>
+              <p id="study-rounding-warning" class="study-caution"></p>
+              <h3>Interventions and controls, per case</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th scope="col">Arm</th><th scope="col">Target logit</th><th scope="col">Alternative logit</th><th scope="col">Margin</th></tr></thead>
+                  <tbody id="study-arm-scores"></tbody>
+                </table>
+              </div>
+              <h3 class="study-cases-heading">Paired-case summaries</h3>
+              <p class="subtle">Confirmation and controls are never pooled. Bootstrap intervals over tiny user-selected samples do not certify generalization.</p>
+              <div class="table-wrap"><table>
+                <thead><tr><th scope="col">Split / effect</th><th scope="col">Cases</th><th scope="col">Mean</th><th scope="col">Bootstrap 95%</th></tr></thead>
+                <tbody id="study-summary"></tbody>
+              </table></div>
+            </div>
+            <details class="study-protocol-details"><summary>Measured provenance and exact limitations</summary><pre id="study-result-provenance"></pre></details>
+            <a id="study-download" download>Download complete run JSON</a>
+          </div>
+          <section id="study-notes-section" hidden>
+            <h3>3. Record an interpretation</h3>
+            <p class="subtle">Notes are researcher hypotheses attached to a completed run, not certified semantic classifications.</p>
+            <label for="study-note">Observation, counterevidence, and next test</label>
+            <textarea id="study-note" name="study-note" rows="3" maxlength="2000"></textarea>
+            <button type="button" id="study-save-note" class="quiet">Append interpretation note</button>
+            <div id="study-notes"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+    <div class="workbench" id="weights-view" role="tabpanel" aria-labelledby="weights-tab">
+      <aside class="explorer" aria-labelledby="explorer-title">
+        <div class="section-heading"><h2 id="explorer-title">Tensor index</h2><span id="tensor-count" class="subtle"></span></div>
+        <label for="search" class="sr-only">Search tensor names</label><input id="search" name="search" type="search" autocomplete="off" placeholder="Find a layer or projection…">
+        <label for="component" class="sr-only">Filter by component</label><select id="component" name="component"><option value="">All components</option><option value="backbone">Language backbone</option><option value="audio encoder">Audio encoder</option><option value="speech decoder">Speech decoder</option><option value="vision encoder">Vision encoder</option><option value="embeddings">Embeddings (protected)</option><option value="audio projector">Audio projector</option><option value="vision projector">Vision projector</option></select>
+        <div id="tensors" class="tensor-list" aria-label="Available tensors"><p class="subtle">Loading the checkpoint index…</p></div>
+        <p class="index-note">Only language layers 0 to 23 are editable. Audio, vision, embeddings, and codec stay protected.</p>
+      </aside>
+      <section class="analysis" aria-labelledby="analysis-title">
+        <div class="section-heading"><h2 id="analysis-title">Tensor microscope</h2><span id="view-label" class="tag">No probe yet</span></div>
+        <h3 id="tensor-name">Choose a tensor to inspect</h3><p id="tensor-meta" class="subtle">Start with a backbone output projection to explore its delta.</p>
+        <button type="button" id="inspect" class="quiet" disabled>Inspect selected tensor</button>
+        <div id="probe-empty" class="empty"><span class="empty-symbol" aria-hidden="true">[ W ]</span><h3>Measurements, not guesses.</h3><p>Inspect real tensor values, then compare the candidate delta.<br>Every plot is computed locally. Nothing is uploaded.</p></div>
+        <div id="probe" hidden>
+          <dl id="metrics" class="metrics"></dl>
+          <figure class="matrix-figure"><div class="figure-head"><h3 id="heatmap-title">Sampled matrix</h3><span id="heatmap-range" class="figure-unit"></span></div><canvas id="heatmap" width="720" height="250" role="img" aria-label="Sampled tensor matrix, row and column indices"></canvas><figcaption id="heatmap-note">Evenly spaced row/column samples; signed values share a symmetric scale.</figcaption></figure>
+          <div class="plots">
+            <figure><h3 id="spectrum-title">Leading singular values</h3><canvas id="spectrum" width="420" height="230" role="img" aria-label="Approximate singular value by rank"></canvas><figcaption id="spectrum-note"></figcaption></figure>
+            <figure><h3>Value distribution</h3><canvas id="histogram" width="420" height="230" role="img" aria-label="Sample count by tensor value"></canvas><figcaption id="histogram-note"></figcaption></figure>
+          </div>
+        </div>
+        <section id="comparison" hidden aria-labelledby="comparison-title"><h3 id="comparison-title">Checkpoint differences</h3><p id="integrity" class="integrity"></p><div class="table-wrap"><table><thead><tr><th scope="col">Changed tensor</th><th scope="col">Relative L2</th><th scope="col">Cosine</th></tr></thead><tbody id="changes"></tbody></table></div></section>
+        <section id="audit-result" hidden><h3>Numerical audit</h3><p id="audit-summary"></p></section>
+      </section>
+      <aside class="recipe" aria-labelledby="recipe-title">
+        <div class="section-heading"><h2 id="recipe-title">Experiment desk</h2><span class="tag">Single tensor</span></div>
+        <p class="subtle">Build from the reference, borrowing a delta from the comparison checkpoint.</p>
+        <label for="method">Technique</label>
+        <select id="method" name="method"><option value="scale">Task-vector scaling</option><option value="lowrank">Low-rank delta truncation</option><option value="random">Matched-norm random control</option></select>
+        <p id="method-note" class="method-note">W′ = Wbase + α (Wcandidate − Wbase)</p>
+        <label for="alpha">Delta strength <output id="alpha-value" for="alpha">0.50</output></label><input type="range" id="alpha" name="alpha" min="-2" max="2" step="0.05" value="0.5"><div class="range-labels"><span>−2.0</span><span>0 / base</span><span>2.0</span></div>
+        <div class="recipe-grid"><div><label for="rank">SVD rank</label><input type="number" id="rank" name="rank" min="1" max="64" value="4" inputmode="numeric"></div><div><label for="seed">Random seed</label><input type="number" id="seed" name="seed" min="0" max="4294967295" value="42" inputmode="numeric"></div></div>
+        <button type="button" id="preview" disabled>Preview weight edit</button>
+        <p id="recipe-hint" class="subtle">Select two checkpoints and an editable matrix.</p>
+        <div id="preview-result" hidden class="preview-result"><h3>After storage rounding</h3><dl id="preview-metrics"></dl></div>
+        <details class="copy-details"><summary>Make a checkpoint copy</summary><p>The full reference and its codec are copied into <code>outputs/weight-lab/</code>. One tensor is patched, then every tensor and the codec are verified. Budget about 4.5 GB per copy.</p><label class="confirm"><input type="checkbox" id="confirm" name="confirm">I want a separate full checkpoint copy.</label><button type="button" id="export" class="quiet" disabled>Create verified copy</button><p id="export-result" role="status"></p></details>
+        <div class="boundary"><h3>A good spectrum is not a good model.</h3><p>These are weight diagnostics, not quality scores. Evaluate text, speech, latency, and refusals separately before promoting a candidate.</p></div>
+      </aside>
+    </div>
+    <section id="activations-view" role="tabpanel" aria-labelledby="activations-tab" hidden>
+      <div class="trace-layout">
+        <aside class="trace-controls">
+          <h2>Trace a text prompt</h2>
+          <p>One CPU prefill through the actual language backbone. Weights stay fixed.</p>
+          <label for="trace-prompt">Input text</label>
+          <textarea id="trace-prompt" name="trace-prompt" rows="5" maxlength="2000" placeholder="Enter a short prompt to trace"></textarea>
+          <label for="trace-limit">Maximum prompt tokens</label>
+          <select id="trace-limit" name="trace-limit">
+            <option value="32">32 tokens</option>
+            <option value="64" selected>64 tokens</option>
+            <option value="96">96 tokens</option>
+          </select>
+          <label class="confirm">
+            <input type="checkbox" id="trace-paired" name="trace-paired">
+            Trace the comparison checkpoint on the same token IDs.
+          </label>
+          <label class="confirm">
+            <input type="checkbox" id="trace-consent" name="trace-consent">
+            Allow CPU inference and save this prompt locally in the trace report.
+          </label>
+          <button type="button" id="trace-run" disabled>Run CPU activation trace</button>
+          <p id="trace-message" role="status" aria-live="polite"></p>
+          <p class="subtle">Optional PyTorch worker; up to 5 minutes. No GPU, network, generation, or training. Closing the tab does not stop the job.</p>
+          <label for="trace-history">Saved traces</label>
+          <select id="trace-history" name="trace-history">
+            <option value="">No saved trace selected</option>
+          </select>
+        </aside>
+        <div class="trace-analysis">
+          <div id="trace-empty" class="trace-empty">
+            <h2>Activity requires an input.</h2>
+            <p>A checkpoint cannot tell us which channels respond to your prompt. Run a trace to replace this explanation with measured layer and token activity.</p>
+            <dl>
+              <div><dt>Weights</dt><dd>Fixed parameters used during computation.</dd></div>
+              <div><dt>Activations</dt><dd>Intermediate values that depend on the input.</dd></div>
+              <div><dt>Importance</dt><dd>A causal question. Magnitude alone does not answer it.</dd></div>
+            </dl>
+          </div>
+          <div id="trace-results" hidden>
+            <div class="section-heading">
+              <h2>Measured text activations</h2>
+              <span class="tag">CPU / prompt prefill</span>
+            </div>
+            <p id="trace-provenance" class="trace-provenance"></p>
+            <div class="traced-input">
+              <span>Measured input (raw text)</span>
+              <p id="trace-input-text"></p>
+            </div>
+            <div class="trace-filters">
+              <div>
+                <label for="trace-metric">Measurement</label>
+                <select id="trace-metric" name="trace-metric">
+                  <option value="reference">Reference RMS</option>
+                  <option value="candidate" disabled>Candidate RMS</option>
+                  <option value="difference" disabled>Paired difference RMS</option>
+                </select>
+              </div>
+              <div>
+                <label for="trace-token">Token focus</label>
+                <select id="trace-token" name="trace-token">
+                  <option value="-1">All prompt tokens</option>
+                </select>
+              </div>
+            </div>
+            <figure class="trace-map-figure">
+              <div class="figure-head">
+                <h3 id="activity-title">Residual-stream RMS by layer and token</h3>
+                <span id="activity-scale" class="figure-unit"></span>
+              </div>
+              <canvas id="activity-map" width="1000" height="360" role="img" aria-label="Measured residual-stream RMS by layer and prompt token"></canvas>
+              <figcaption id="activity-caption">One cell per layer and token, using a shared absolute scale. Select a cell to focus it.</figcaption>
+            </figure>
+            <div id="trace-cell-detail" class="trace-cell-detail" aria-live="polite"></div>
+            <div class="trace-layer-heading">
+              <h3 id="channel-title">Channel activations</h3>
+              <label for="trace-layer">Layer
+                <select id="trace-layer" name="trace-layer"></select>
+              </label>
+            </div>
+            <figure>
+              <canvas id="channel-map" width="1000" height="300" role="img" aria-label="Signed residual-stream activations for sampled channels and prompt tokens"></canvas>
+              <figcaption id="channel-caption"></figcaption>
+            </figure>
+            <section class="projection-readouts">
+              <h3>Signals leaving the weight matrices</h3>
+              <p>Projection-output RMS at the token focus, before downstream normalization. These signals depend on the input; the matrices themselves stay fixed.</p>
+              <table>
+                <thead>
+                  <tr><th scope="col">Projection</th><th scope="col">Reference RMS</th><th scope="col">Candidate RMS</th></tr>
+                </thead>
+                <tbody id="projection-values"></tbody>
+              </table>
+            </section>
+            <p class="trace-caution">These are activation magnitudes, not weights switching on or off. Residual RMS is not causal importance. Projection outputs are measured before downstream normalization.</p>
+            <details>
+              <summary>Trace provenance and scope</summary>
+              <pre id="trace-details"></pre>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+    <details class="guide"><summary>Which experiments are useful here?</summary><div class="guide-body"><section><h3>Start with delta geometry</h3><p>Compare derivatives of the same base. Find where edits concentrate and how much low-rank energy they retain. Similar shapes alone do not establish matching neuron coordinates.</p></section><section><h3>Use paired controls</h3><p>Try reduced delta strength, rank truncation, and a seeded matched-norm random direction on the same tensor. Pre-register behavioral tests before comparing candidates.</p></section><section><h3>Know the limits</h3><p>This is not a reproduction of Re-Basin, a hypernetwork, or a learned weight-space predictor. Permutation matching and quality prediction need additional architecture-specific work and training data.</p></section></div></details>
+    <footer><span>Weight Lab / local research instrument</span><span>No GPU jobs. No auto-promotion. No original weights modified.</span></footer>
+  </main>
+  <noscript><p class="shell">Enable JavaScript to inspect checkpoints. Original weights remain unchanged.</p></noscript>
+</body>
+</html>

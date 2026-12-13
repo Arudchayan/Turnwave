@@ -4,3 +4,4 @@
 -r requirements-eot.txt
 pytest>=8.3,<9
 urllib3>=2,<3
+ruff==0.17.4

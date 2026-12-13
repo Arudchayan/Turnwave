@@ -324,6 +324,7 @@ h1{font-size:1.25rem}
 </header>
 <div class=chipbar role=group aria-label="Session status">
 <span class="chip strong" id=chip_model>LFM3-Omni-2B</span>
+<span class=chip id=chip_roles>Speaks: LFM3 · Thinks: LFM3</span>
 <span class=chip id=chip_jarvis style=display:none>JARVIS</span>
 <span class=chip id=chip_endpoint>endpoint loading</span>
 <span class=chip id=chip_latency>first audio -</span>
@@ -479,6 +480,12 @@ h1{font-size:1.25rem}
 </main><script>
 let lv=[],lastRevision=-1,pollDelay=300,improvePollAt=0,logPinned=true;
 const STLBL={st_heard:'heard',st_under:'thinking',st_voice:'voicing'};
+function roleLine(s){
+ const speaker=s.speaker_label||'LFM3-Omni';
+ const thinker=s.thinker_label||(s.agent_mode?((s.agent_provider||'Cloud')+(s.agent_model?' ('+s.agent_model+')':'')):'LFM3-Omni');
+ const harder=s.harder_answer_label||'not configured';
+ return 'Speaks: '+speaker+' · Thinks: '+thinker+(s.agent_mode?'':' · Harder answers: '+harder);
+}
 function setStage(id,ts,activePh,ph,forceActive){let e=$(id);
 const done=ts!=null,active=!done&&(!!forceActive||ph===activePh);
 const className=done?'done':(active?'active':'');
@@ -520,7 +527,14 @@ function updateHealth(s){
   const h=s.system_health||{};
   const vram=(h.available&&h.vram_used_mb!=null&&h.vram_total_mb)?((h.vram_used_mb/1024).toFixed(1)+' / '+(h.vram_total_mb/1024).toFixed(1)+' GB'):'-';
   const set=(id,text,warn)=>{const e=$(id);if(!e)return;e.textContent=text;if(e.classList&&typeof e.classList.toggle==='function')e.classList.toggle('warn',!!warn);};
-  set('chip_model',s.agent_mode?('Cloud | '+(s.agent_model||'agent')):'LFM3-Omni-2B');
+  set('chip_model',s.speaker_label||'LFM3-Omni');
+  const roles=roleLine(s);
+  set('chip_roles',roles,false);
+  const rolesNode=$('chip_roles');
+  if(rolesNode&&rolesNode.setAttribute){
+    const title=s.thinker_note||'LFM3 speaks every reply. The thinker is who answers.';
+    if(rolesNode.getAttribute('title')!==title)rolesNode.setAttribute('title',title);
+  }
   const je=$('chip_jarvis');
   if(je){const jm=!!s.jarvis_mode;je.style.display=jm?'':'none';
     if(jm){set('chip_jarvis',s.agent_mode?'JARVIS standby':('JARVIS | '+(s.jarvis_voice||'local voice')+(s.jarvis_ready?'':' warming')),!s.jarvis_ready||!!s.jarvis_error);
@@ -533,8 +547,10 @@ function updateHealth(s){
   const halfDuplex=s.duplex_mode!=='full';
   const guard=!!s.duplex_guard;
   const tail=s.duplex_tail_ms??s.echo_tail_ms;
-  const duplexChip=(halfDuplex?'speaker-safe':'full duplex')+(guard?' · guard':'');
-  set('chip_duplex',duplexChip,false);
+  let duplexChip=(halfDuplex?'speaker-safe':'full duplex')+(guard?' · guard':'');
+  if(s.capture_hold==='pause')duplexChip='capture paused';
+  else if(s.capture_hold==='downgrade')duplexChip+=' · hot guard';
+  set('chip_duplex',duplexChip,s.capture_hold==='pause'||s.capture_hold==='downgrade');
   if(lastGuard!==guard){
     const known=lastGuard!==null;
     lastGuard=guard;
@@ -543,9 +559,11 @@ function updateHealth(s){
   }
   const duplexChipNode=$('chip_duplex');
   if(duplexChipNode&&duplexChipNode.setAttribute){
-    const title=halfDuplex
+    let title=halfDuplex
       ?'Speaker-safe half duplex: microphone input is ignored while the speaker is audible and during the echo tail. Barge-in needs full duplex and headphones.'
       :'Full duplex: barge-in is possible while the reply plays; headphones are recommended.';
+    if(s.capture_hold==='pause')title='The GPU is too hot, so listening is paused until it cools. LFM3 stays loaded.';
+    else if(s.capture_hold==='downgrade')title='The GPU is hot, so new speech is ignored while a reply is playing or still generating.';
     if(lastDuplexTitle!==title){lastDuplexTitle=title;duplexChipNode.setAttribute('title',title);}
   }
   const duplex=$('duplex-note');
@@ -872,6 +890,7 @@ let mode=$('mode');
 let modeText=s.agent_mode?
  ('Cloud conversation: recognized speech is sent to '+(s.agent_provider||'OpenCode')+(s.agent_model?' ('+s.agent_model+')':'')+' · web search '+(s.search_enabled?('enabled'+(s.search_provider?' ('+s.search_provider+')':'')):'not configured')+toolsInfo+(s.agent_phase?' · '+s.agent_phase:'')+(s.agent_provider==='OpenCode Go'?' · Go is intended for coding-agent traffic':'')):
  (s.jarvis_mode?('JARVIS | '+(s.jarvis_voice||'local voice')+(s.jarvis_ready?'':' warming')+' - private on this device'):'Local voice - private on this device');
+modeText+=' · '+roleLine(s);
 if(s.agent_mode&&s.agent_provider==='OpenCode Go'&&s.agent_model==='iceman-contributor-free')modeText+=' · provider uses prompts and responses to improve this model';
 if(s.agent_mode&&s.agent_provider==='OpenCode Go'&&s.agent_model==='beam-free')modeText+=' · provider lists 30-day data retention';
 if(mode.textContent!==modeText)mode.textContent=modeText;

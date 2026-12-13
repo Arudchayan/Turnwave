@@ -162,6 +162,19 @@ const context={AbortController,URL,clearTimeout(id){if(timers[id])timers[id].cle
   const thinking={label:nodes['activity-text'].textContent,visible:nodes.activity.className};
   state.active_turn=false;await context.tick();
   process.stdout.write(JSON.stringify({search,thinking,after:nodes.activity.className}));
+ }else if(input.scenario==='roles'){
+  Object.assign(state,{speaker_label:'LFM3-Omni',thinker_label:'LFM3-Omni',
+   thinker_note:'No underneath model is configured. I cannot search or answer that harder question.',
+   harder_answer_label:'not configured',agent_mode:false,jarvis_mode:true,
+   jarvis_voice:'LFM3',jarvis_ready:true});
+  await context.tick();
+  const local={chip:nodes.chip_roles.textContent,title:nodes.chip_roles.attrs&&nodes.chip_roles.attrs.title,
+   mode:nodes.mode.textContent};
+  Object.assign(state,{agent_mode:true,agent_provider:'OpenCode Zen',agent_model:'kimi-k3',
+   speaker_label:'LFM3-Omni',thinker_label:'OpenCode Zen (kimi-k3)',thinker_note:'LFM3 speaks. This model thinks.'});
+  await context.tick();
+  process.stdout.write(JSON.stringify({local,cloud:{chip:nodes.chip_roles.textContent,
+   mode:nodes.mode.textContent}}));
  }else if(input.scenario==='duplex'){
   Object.assign(state,{duplex_mode:'half',duplex_guard:true,duplex_tail_ms:1500,echo_tail_ms:1500});
   await context.tick();
@@ -510,6 +523,20 @@ def test_agent_activity_tracks_search_thinking_and_completion():
     assert result['thinking']['visible'] == 'visible'
     assert 'Thinking' in result['thinking']['label']
     assert result['after'] == ''
+
+
+def test_speaker_and_thinker_are_labeled_apart():
+    result = run_browser('roles')
+    local, cloud = result['local'], result['cloud']
+    assert local['chip'] == 'Speaks: LFM3-Omni · Thinks: LFM3-Omni · Harder answers: not configured'
+    assert 'No underneath model is configured' in local['title']
+    assert 'Speaks: LFM3-Omni' in local['mode']
+    assert 'Harder answers: not configured' in local['mode']
+    assert cloud['chip'] == 'Speaks: LFM3-Omni · Thinks: OpenCode Zen (kimi-k3)'
+    assert 'Speaks: LFM3-Omni' in cloud['mode']
+    assert 'Thinks: OpenCode Zen (kimi-k3)' in cloud['mode']
+    assert 'Harder answers' not in cloud['chip']
+    assert '<span class=chip id=chip_roles>Speaks: LFM3 · Thinks: LFM3</span>' in PAGE
 
 
 def test_duplex_status_and_visible_note_explain_speaker_safety():

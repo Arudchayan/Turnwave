@@ -78,14 +78,24 @@ def paired_bootstrap_ci(
     seed: int = 0,
     level: float = 0.95,
 ) -> dict:
-    """Percentile bootstrap interval for the mean of paired differences."""
+    """Percentile bootstrap interval with bounded resampling workspace.
+
+    Batches preserve the RNG draw order and row-wise means of the unbatched
+    calculation. Each index/gather array targets at most 1 MiB, unless a
+    single resample is larger. The final means require O(n_resamples) storage.
+    """
     values = np.asarray(list(diffs), dtype=float)
     if values.size == 0:
         raise ValueError("paired_bootstrap_ci requires at least one difference")
     rng = np.random.default_rng(seed)
     n = values.size
-    indices = rng.integers(0, n, size=(n_resamples, n))
-    means = values[indices].mean(axis=1)
+    batch_size = max(1, (1024 * 1024) // (n * np.dtype(np.int64).itemsize))
+    means = np.empty(n_resamples, dtype=float)
+    for start in range(0, n_resamples, batch_size):
+        stop = min(start + batch_size, n_resamples)
+        indices = rng.integers(0, n, size=(stop - start, n))
+        means[start:stop] = values[indices].mean(axis=1)
+        del indices
     alpha = (1.0 - level) / 2.0
     low, high = np.quantile(means, [alpha, 1.0 - alpha])
     return {

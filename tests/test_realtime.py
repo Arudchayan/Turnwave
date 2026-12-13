@@ -1297,6 +1297,36 @@ def test_full_duplex_reliable_rejects_high_residual_ratio(monkeypatch):
     assert metrics['full_duplex_reliable'] is False
 
 
+def test_full_duplex_reliable_allows_raw_correlation_after_cancellation(monkeypatch):
+    # The raw microphone matching the render is the onset veto. It must not
+    # mark a measured canceller unreliable: that is the path a barge-in uses.
+    far = np.random.default_rng(0).normal(0, .05, 512).astype(np.float32)
+
+    class AEC:
+        def __init__(self, **kwargs):
+            self.stream_delay_ms = None
+
+        def process(self, near, render):
+            return near * .02
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('duplex.AudioProcessor', AEC)
+    front = DuplexFrontend(holdoff_s=0)
+    front._prob = lambda chunk: 0.0
+    for _ in range(16):
+        block = far.copy()
+        front.push_far(block)
+        front.update(block)
+    metrics = front.echo_metrics()
+    assert metrics['echo_score'] > .5
+    assert metrics['erle_db'] >= 15
+    assert metrics['residual_level'] <= .01
+    assert metrics['residual_ratio'] <= .25
+    assert metrics['full_duplex_reliable'] is True
+
+
 def test_full_duplex_reliable_accepts_measured_suppression(monkeypatch):
     front = measured_front(monkeypatch, ratio=.02, far=.1, raw=.01, frames=16)
     metrics = front.echo_metrics()

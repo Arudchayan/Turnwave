@@ -10,7 +10,8 @@ app's playback guard rather than allowing EOT to run on self-echo. Use
 ``echo_tail_ms``/``guard_tail_ms()`` (or the class constants) instead of
 reading samples directly. Full-duplex use requires ``echo_metrics()`` to report
 ``full_duplex_reliable``: a live AEC, enough measured ERLE frames, at least
-~15 dB, low residual energy, and a low raw/render correlation score.
+~15 dB, and low residual energy. Raw render correlation stays the onset veto;
+a speaker that is still audible at the microphone is what the canceller removes.
 """
 import collections
 import os
@@ -43,8 +44,10 @@ MAX_ECHO_TAIL_MS = 3000
 
 # A single high ERLE reading is not evidence that the echo path is stable.
 # Full duplex requires a live AEC, a minimum number of measured VAD frames,
-# low residual energy (absolute and relative to the reference), and a low
-# raw/render correlation score.
+# and low residual energy (absolute and relative to the reference).
+# FULL_DUPLEX_MAX_ECHO_SCORE is the raw-correlation onset/downgrade gate.
+# It is not part of full_duplex_reliable: the raw microphone still matches
+# playback when the canceller is doing its job.
 FULL_DUPLEX_MIN_ERLE_DB = 15.0
 FULL_DUPLEX_MIN_ERLE_SAMPLES = 12
 FULL_DUPLEX_MAX_RESIDUAL_LEVEL = 0.01
@@ -215,8 +218,9 @@ class DuplexFrontend:
         to post-AEC residual while playback is active. It is not an acoustic
         guarantee: double talk and a silent far end reduce/zero it. Full-duplex
         operation therefore requires a live AEC, a minimum number of measured
-        frames, low absolute/relative residual energy, and a low raw/render
-        correlation score. All conditions must hold simultaneously.
+        frames, and low absolute/relative residual energy. Raw render
+        correlation is reported for the onset veto and is not one of those
+        conditions: a cancelled speaker is still present in the microphone.
         """
         with self._lock:
             far = self._far_history[-1600:]
@@ -239,8 +243,7 @@ class DuplexFrontend:
                 and erle >= FULL_DUPLEX_MIN_ERLE_DB
                 and far_rms > 0.0
                 and clean_rms <= FULL_DUPLEX_MAX_RESIDUAL_LEVEL
-                and residual_ratio <= FULL_DUPLEX_MAX_RESIDUAL_RATIO
-                and echo_score <= FULL_DUPLEX_MAX_ECHO_SCORE)
+                and residual_ratio <= FULL_DUPLEX_MAX_RESIDUAL_RATIO)
             return dict(
                 erle_db=round(erle, 2),
                 erle_samples=erle_samples,

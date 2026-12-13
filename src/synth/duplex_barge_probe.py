@@ -88,6 +88,54 @@ class CaptureAssistant(Assistant):
         self.interrupt('new turn', announce=False)
 
 
+def repeat_voiced(near, samples):
+    """Tile the loudest contiguous near-end run until ``samples`` is filled.
+
+    A natural reply can contain a short voiced run and then a pause. Repeating
+    that run keeps one overlap in speech, with no inserted gap, so the floor
+    can observe a long stretch without changing its cutoff.
+    """
+    near = np.asarray(near, dtype=np.float32).ravel()
+    if samples <= 0:
+        return np.zeros(0, dtype=np.float32)
+    frame = 320
+    if len(near) < frame:
+        return _tile_audio(near, samples)
+    rms = np.array([
+        float(np.sqrt(np.mean(near[i:i + frame] ** 2)))
+        for i in range(0, len(near) - frame + 1, frame)
+    ], dtype=np.float32)
+    peak = float(rms.max()) if rms.size else 0.0
+    if peak <= 0.0:
+        return np.zeros(samples, dtype=np.float32)
+    hot = rms >= peak * 0.45
+    best_start = best_len = 0
+    start = None
+    for index, is_hot in enumerate(hot.tolist()):
+        if is_hot:
+            if start is None:
+                start = index
+        elif start is not None:
+            length = index - start
+            if length > best_len:
+                best_start, best_len = start, length
+            start = None
+    if start is not None and len(hot) - start > best_len:
+        best_start, best_len = start, len(hot) - start
+    if best_len <= 0:
+        return np.zeros(samples, dtype=np.float32)
+    snippet = near[best_start * frame:(best_start + best_len) * frame]
+    return _tile_audio(snippet, samples)
+
+
+def _tile_audio(snippet, samples):
+    snippet = np.asarray(snippet, dtype=np.float32).ravel()
+    if samples <= 0 or snippet.size == 0 or float(np.max(np.abs(snippet))) == 0.0:
+        return np.zeros(max(samples, 0), dtype=np.float32)
+    repeats = int(np.ceil(samples / float(snippet.size)))
+    return np.tile(snippet, repeats)[:samples]
+
+
 def build_tracks(kind, far, near):
     size = round(4.6 * 16000)
     playback = np.zeros(size, np.float32)
@@ -97,6 +145,12 @@ def build_tracks(kind, far, near):
     if kind == 'utterance':
         count = min(len(near), size - 24000)
         voice[24000:24000 + count] = near[:count]
+    elif kind == 'barge_overlap':
+        # Longer than the 450 ms backchannel window, and long enough that a
+        # voiced run can pass the 500 ms floor confirmation while playback
+        # is still up. The 900 ms sustained slice is left unchanged.
+        count = round(1.2 * 16000)
+        voice[24000:24000 + count] = repeat_voiced(near, count)
     elif kind != 'echo_only':
         length = {'short_fragment': .22, 'sustained': .9, 'mid_pause': .4}[kind]
         count = round(length * 16000)
@@ -127,7 +181,34 @@ def run_case(kind, mode, gain, far, near, vad_threshold=.5, start_chunks=3,
         if 'floor_mode' not in inspect.signature(Assistant).parameters:
             raise ValueError('This checkout does not include the requested experimental floor mode')
         options['floor_mode'] = mode
-    app = CaptureAssistant(**options)
+    # Half duplex discards the microphone for the whole playback, so this
+    # check cannot see an overlap unless it opts into full duplex. Other
+    # launches stay half unless they set LOCALVOICE_DUPLEX themselves.
+    previous_duplex = os.environ.get('LOCALVOICE_DUPLEX')
+    os.environ['LOCALVOICE_DUPLEX'] = 'full'
+    try:
+        app = CaptureAssistant(**options)
+    finally:
+        if previous_duplex is None:
+            os.environ.pop('LOCALVOICE_DUPLEX', None)
+        else:
+            os.environ['LOCALVOICE_DUPLEX'] = previous_duplex
+    floor_decisions = []
+    update_floor = app.floor.update
+
+    def update_floor_and_record(*args, **kwargs):
+        action = update_floor(*args, **kwargs)
+        if action.duck or action.resume or action.cancel or action.promote:
+            floor_decisions.append({
+                'reason': action.reason,
+                'speech_ms': round(float(action.speech_ms), 1),
+                'cancel': bool(action.cancel),
+                'resume': bool(action.resume),
+                'duck': bool(action.duck),
+            })
+        return action
+
+    app.floor.update = update_floor_and_record
     job = Job(id=1)
     app._active = job
     app.status = 'speaking'
@@ -145,9 +226,11 @@ def run_case(kind, mode, gain, far, near, vad_threshold=.5, start_chunks=3,
                 block += rendered[offset - 1280:offset - 960] * .45
             mic.q.put(block, timeout=10)
             mic.q.wait_completed(offset // 320 + 1)
-        return {'case': kind, 'mode': mode, 'near_gain': gain,
+        return {'case': kind, 'mode': mode, 'near_gain': gain, 'duplex_mode': app.duplex_mode,
                 'cancel_ms': speaker.stop_sample / 16 if speaker.stop_sample is not None else None,
                 'captured_samples': list(app.captured_samples), 'gain_events': list(speaker.gain_events),
+                'floor': list(floor_decisions),
+                'duplex_warning': app.duplex_warning,
                 'aec_error': front.aec_error, 'error': app.error}
     finally:
         app.close()
@@ -188,12 +271,14 @@ def main():
         if rms <= 0:
             raise ValueError('Fixture contains no audio')
         signal *= target / rms
-    cases = ('utterance',) if args.utterance else ('echo_only', 'short_fragment', 'sustained', 'mid_pause')
+    cases = ('utterance',) if args.utterance else (
+        'echo_only', 'short_fragment', 'sustained', 'barge_overlap', 'mid_pause')
     rows = [run_case(kind, args.mode, gain, far, near, args.vad_threshold, args.start_chunks, args.echo_threshold)
             for kind in cases
             for gain in (1.0, .5)]
     report = {'scope': 'real app capture loop, virtual devices, one synthetic echo path and one speech pair',
-              'mode': args.mode, 'near_source': 'librispeech-dummy' if args.public_human else 'supplied WAV',
+              'mode': args.mode, 'duplex': 'full',
+              'near_source': 'librispeech-dummy' if args.public_human else 'supplied WAV',
               'vad_threshold': args.vad_threshold, 'start_chunks': args.start_chunks,
               'echo_threshold': args.echo_threshold,
               'near_duration_ms': round(len(near) / 16, 1), 'trimmed': args.trim_silence,

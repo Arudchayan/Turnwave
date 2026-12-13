@@ -245,7 +245,46 @@ class AssistantDuplexMixin:
                                        reason=action.reason)
             return True
 
+    def _capture_sample_cap(self):
+        """20 s while cool, shorter while warm or hot, none while capture is paused."""
+        budget = getattr(self, 'capture_budget_s', None)
+        seconds = 20.0
+        if callable(budget):
+            try:
+                seconds = float(budget())
+            except (TypeError, ValueError):
+                seconds = 20.0
+        if seconds <= 0:
+            return 0
+        return int(seconds * 16000)
+
+    def _note_thermal_capture(self, action):
+        if getattr(self, '_thermal_capture_action', None) == action:
+            return
+        self._thermal_capture_action = action
+        if action == 'allow':
+            return
+        event = getattr(getattr(self, 'diagnostics', None), 'event', None)
+        if callable(event):
+            zone = self._thermal_zone() if hasattr(self, '_thermal_zone') else None
+            event('thermal_capture', action=action, zone=zone)
+
     def _capture_allowed(self):
+        action = 'allow'
+        thermal = getattr(self, 'capture_thermal_action', None)
+        if callable(thermal):
+            try:
+                action = thermal()
+            except Exception:
+                action = 'allow'
+        if action not in ('allow', 'downgrade', 'pause'):
+            action = 'allow'
+        self._note_thermal_capture(action)
+        if action == 'pause':
+            return False
+        busy = bool(getattr(self.player, 'playing', False) or self._active is not None)
+        if action == 'downgrade' and busy:
+            return False
         return (self.mic_on and not self._capture_reset.is_set()
                 and not self._half_duplex_active()
                 and (self.floor_mode != 'manual' or self._active is None))
@@ -367,7 +406,7 @@ class AssistantDuplexMixin:
             else:
                 rec.append(clean)
                 rec_samples += len(clean)
-            if recording and (ended or rec_samples >= 20 * 16000):
+            if recording and (ended or rec_samples >= self._capture_sample_cap()):
                 audio = np.concatenate(rec)
                 self.diagnostics.event('speech_end', seconds=round(len(audio) / 16000, 3), rms=round(float(np.sqrt(np.mean(audio ** 2))), 5), capped=not ended, end_silence_ms=getattr(self.front, 'end_chunks', 0) * 32, pre_roll_ms=self.pre_roll_ms)
                 recording = False
@@ -536,7 +575,11 @@ class AssistantDuplexMixin:
                 active_epoch = self._epoch
             action = self.floor.update(
                 now=time.perf_counter(), speaking=policy_speaking, started=started,
-                ended=ended, rms=rms, assistant_active=active_job is not None,
+                # A completion commit is an early endpoint. The floor's
+                # backchannel cutoff has to see it, or a short overlap is
+                # submitted and cancels the reply.
+                ended=bool(ended or eot_commit), rms=rms,
+                assistant_active=active_job is not None,
                 audible=bool(getattr(self.player, 'playing', False)),
                 block_s=len(clean) / 16000,
                 onset_ms=getattr(self.front, 'onset_speech_ms', None),
@@ -612,7 +655,7 @@ class AssistantDuplexMixin:
                     candidate = False
                     candidate_reason = ''
                     self.status = 'recording'
-            if recording and (ended or eot_commit or rec_samples >= 20 * 16000):
+            if recording and (ended or eot_commit or rec_samples >= self._capture_sample_cap()):
                 audio = np.concatenate(rec)
                 self.diagnostics.event('speech_end', seconds=round(len(audio) / 16000, 3), rms=round(float(np.sqrt(np.mean(audio ** 2))), 5), capped=not ended, eot_commit=eot_commit, eot_score=getattr(self.eot, 'last_score', None) if self.eot is not None else None)
                 recording = False

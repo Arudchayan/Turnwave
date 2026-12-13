@@ -22,6 +22,38 @@ held-out metrics match the published summary.
 
 ## 1. Environment
 
+### Read-only weight inspection for a 4 GiB laptop
+
+```powershell
+python scripts/inspect_weights.py models/LFM3-Omni-2B-GGUF/LFM3-Omni-2B-Q4_K_M.gguf --projector models/LFM3-Omni-2B-GGUF/mmproj-LFM3-Omni-2B-Q4_K_M.gguf --json-out outputs/maintenance/weights-inspection.json
+```
+
+This dependency-free tool reads GGUF v2/v3 headers and tensor descriptors,
+streams SHA-256 hashes, and produces a local inventory without loading tensors,
+using the GPU, downloading assets, or modifying weights. Existing reports are
+never overwritten. `--no-hash` skips the full-file scan for fast header inspection
+but does not verify identity. Unknown tensor types remain explicitly unknown;
+split files are rejected. A structural inspection does not audit tensor contents
+or establish model/projector compatibility.
+
+The memory plan is budget arithmetic, **not measured peak VRAM**: model file size
+plus a configurable runtime allowance (`--runtime-mib`, default 1536 MiB) and
+desktop reserve (`--reserve-mib`, default 768 MiB) against `--gpu-mib` (4096).
+Those allowances are assumptions, not fitted estimates. Positive margin is
+always labelled **unverified**, never a fit or real-time guarantee. The projector
+file size is shown separately as host storage under `MMOFFLOAD=0`; actual host
+RAM, KV/recurrent state, CUDA buffers and decoder workspaces need measurement.
+
+For the existing unmodified baseline, use `scripts/start_turnwave.ps1`: 1280
+context, `q8_0` KV, one slot, projector on CPU. The launcher requests full
+duplex, and the app drops to half duplex when echo cancellation is weak. The inspection
+tool does not select the inspected files in that launcher. Start with headphones
+and short replies. Do not reduce context to 1024 or prune weights merely to
+chase file size: recorded runs found only about 2 MiB saved from 1280 to 1024,
+while sustained thermal throttling remained a larger problem. Verify the live
+server identity and run the VRAM breakdown and thermal soak before making a
+capacity or performance claim.
+
 - Windows with working input/output devices and WSL2 Ubuntu.
 - Python 3.12 environment with `requirements-dev.txt`.
 - One backend at a time:
@@ -69,7 +101,7 @@ wsl -d Ubuntu bash src/server_wsl.sh
 Start the LFM3 server (separate terminal):
 
 ```powershell
-wsl -d Ubuntu bash -c 'LOCALVOICE_MODEL_DIR="$PWD/models/LFM3-Audio-2B-GGUF" LM=LFM3-Audio-2B-Q4_K_M.gguf MM=mmproj-LFM3-Audio-2B-Q8_0.gguf bash src/server_lfm3_wsl.sh'
+wsl -d Ubuntu bash -c 'LOCALVOICE_LFM3_PORT=8090 LOCALVOICE_MODEL_DIR="$PWD/models/LFM3-Audio-2B-GGUF" LM=LFM3-Audio-2B-Q4_K_M.gguf MM=mmproj-LFM3-Audio-2B-Q8_0.gguf bash src/server_lfm3_wsl.sh'
 ```
 
 App environment per arm:
@@ -105,7 +137,7 @@ $env:LOCALVOICE_EOT_THRESHOLD = "0.90"
 $env:LOCALVOICE_BACKEND = "lfm3"
 Remove-Item Env:LOCALVOICE_AGENT, Env:LOCALVOICE_ASR_SERVER -ErrorAction SilentlyContinue
 $env:LOCALVOICE_TRANSPORT = "realtime"
-$env:LOCALVOICE_REALTIME = "ws://127.0.0.1:8080/v1/realtime"
+$env:LOCALVOICE_REALTIME = "ws://127.0.0.1:8090/v1/realtime"
 $env:LOCALVOICE_EOT_MODEL = "smart-turn"
 $env:LOCALVOICE_EOT_TIMEOUT_MS = "2000"
 $env:LOCALVOICE_EOT_FIRST_QUERY_MS = "1100"
@@ -113,6 +145,9 @@ $env:LOCALVOICE_EOT_MIN_COMMIT_MS = "1100"
 $env:LOCALVOICE_EOT_FIRST_THRESHOLD = "0.95"
 $env:LOCALVOICE_EOT_THRESHOLD = "0.90"
 ```
+
+Arm D uses the live voice server at `ws://127.0.0.1:8090/v1/realtime`. The UI
+is at <http://127.0.0.1:8100/>. Windows Hyper-V can reserve ports 8000 and 8080.
 
 For Smart Turn install `requirements-eot.txt`; for the LFM3 arm also install
 `requirements-realtime.txt`. The first Smart Turn use downloads the model from
@@ -199,3 +234,33 @@ Stop and report if:
 
 Do not tune thresholds on the test utterances and then report the same set as
 held-out evidence. If a threshold changes, freeze it and rerun the full script.
+
+## 8. Readability cleanup checks
+
+Development dependencies pin Ruff in both `requirements-dev.txt` and the
+`dev` project extra. The project convention is Python 3.12, four spaces,
+100 columns, and preserved quote styles; docstring code is not reformatted.
+Formatting is adopted in small reviewed batches, not applied to the whole repo.
+
+For the first formatting-only pilot:
+
+```powershell
+python -m ruff check src/synth/checkpoint_experiment.py
+python -m ruff format --check src/synth/checkpoint_experiment.py
+python -m pytest tests/test_measurement.py tests/test_packaging.py
+python scripts/check_publication.py --worktree
+python -m pytest
+git diff --check
+```
+
+The repository has legacy lint debt; a scoped pass is not a whole-repository
+compliance claim. Never run automatic unused-import removal across re-export
+modules or import bootstraps. Keep notebooks, generated artifacts and embedded
+native patches out of formatting batches. Preserve tests and concurrent work.
+
+For formatting-only Python edits, compare pre/post `ast.dump(ast.parse(text),
+include_attributes=False)` and retain the result locally. This checks code
+structure, not concurrency timing or device behavior; existing tests still run.
+Changes to docstrings, annotations, names or algorithms belong in separate,
+explicitly reviewed batches. Source hashes and line references change even
+when the AST does not, so preserve historical research provenance.

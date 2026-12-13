@@ -39,6 +39,7 @@ from voice_factory import (
     voice_context_endpoints,
 )
 from config import TurnwaveConfig
+from turn_router import build_underneath_client
 from assistant_archive import AssistantArchiveMixin
 from assistant_devices import AssistantDeviceMixin
 from assistant_jarvis import AssistantJarvisMixin
@@ -73,6 +74,7 @@ class Assistant(
         pre_roll_ms=600,
         session_archive=None,
         agent=None,
+        underneath=None,
         trace_path=None,
         floor_mode=None,
         eot=None,
@@ -332,6 +334,7 @@ class Assistant(
                 self._voice_variant_error = str(exc)
         self.asr_client = asr_client
         self.agent = agent
+        self.underneath = underneath
         self._saved_agent = agent
         self._agent_history = []
         self._agent_sources = []
@@ -375,6 +378,7 @@ class Assistant(
         self._job_id = 0
         self._lock = threading.RLock()
         self._play_lock = threading.Lock()
+        self._generation_lock = threading.Lock()
         self._stop = threading.Event()
         self._capture_reset = threading.Event()
         self._threads = []
@@ -390,6 +394,7 @@ class Assistant(
         self._recording_sealed = False
         self.archive_error = None
         self.duplex_warning = None
+        self._duplex_verified = False
         self._epoch = 0
         self._next_id = 0
         self._messages = []
@@ -428,6 +433,10 @@ class Assistant(
         self._asr_q = queue.Queue(maxsize=8)
         self._asr_turn = None
         self._device_requests = queue.Queue()
+        self._speaker_label = 'LFM3-Omni'
+        self._thinker_label = 'LFM3-Omni'
+        self._thinker_note = ''
+        self._apply_idle_voice_roles()
 
     def _spawn(self, target, *args):
         def managed():
@@ -518,6 +527,25 @@ class Assistant(
             self.diagnostics.event('text_warmup_error', error=str(exc))
         return text_warm
 
+    def _release_idle_model_slot(self):
+        """Free llama.cpp's only slot once no turn is using the model.
+
+        An open realtime socket stays "processing" with 0 decoded tokens and
+        blocks Jarvis ``/tts``. Duplex, barge-in, and the generation lock are
+        unchanged: a live turn still holds the socket.
+        """
+        with self._lock:
+            if self._closing or self._active is not None or self._pending_jobs:
+                return False
+        release = getattr(self.client, 'release_idle_slot', None)
+        if not callable(release):
+            return False
+        try:
+            return bool(release())
+        except Exception as exc:
+            self.diagnostics.event('idle_slot_release_error', error=str(exc))
+            return False
+
     def _startup(self):
         try:
             self.diagnostics.event('startup', source_files_sha256=source_fingerprint(), residual_floor=getattr(self.front, 'residual_floor', None), echo_profile=self.echo_profile, echo_tail_ms=(getattr(self.front, 'echo_tail_samples', 0) / 16 or None), echo_history_ms=(getattr(self.front, 'echo_history_samples', 0) / 16 or None), half_guard_tail_ms=self.echo_tail_ms, transcript_logging=self.log_transcripts, duplex_mode=self.duplex_mode)
@@ -576,10 +604,11 @@ class Assistant(
                         self.diagnostics.event('audio_warmup_error', error=str(exc))
                         if self.warning is None:
                             self.warning = 'Audio warmup skipped: ' + str(exc)
-                # Warm the realtime text/chat path and keep that connection.
-                # Without this the first real prompt pays a cold reconnect even
-                # though the TTS and audio-input paths are already warm.
+                # Warm the text path, then drop the conversation socket.
+                # llama.cpp keeps that socket as a processing task with 0
+                # decoded tokens, and this machine has only one slot.
                 self._warm_text_path()
+            self._release_idle_model_slot()
             while not self._stop.is_set():
                 try:
                     self._apply_device_requests()
@@ -811,6 +840,11 @@ class Assistant(
                         jarvis_tools=(['get_time', 'get_weather', 'system_status',
                                        'remember', 'recall']
                                       if self._jarvis_tools_active() else []),
+                        speaker_label=self._speaker_label,
+                        thinker_label=self._thinker_label,
+                        thinker_note=self._thinker_note,
+                        harder_answer_label=self._harder_answer_label(),
+                        underneath_configured=self._underneath_ready(),
                         agent_provider=getattr(self.agent, 'label', None),
                         agent_model=getattr(self.agent, 'model', None),
                         agent_persona=getattr(self.agent, 'persona', None),
@@ -880,6 +914,8 @@ class Assistant(
                         interrupted_at=self.interrupted_at,
                         floor_state=self.floor.state, floor_mode=self.floor_mode,
                         duplex_mode=self.duplex_mode,
+                        capture_hold=self.capture_thermal_action(),
+                        capture_budget_s=self.capture_budget_s(),
                         duplex_guard=self._duplex_guard_snapshot(),
                         duplex_guard_remaining_ms=(
                             round(max(0.0, self._half_guard_until - time.monotonic()) * 1000, 1)
@@ -955,6 +991,8 @@ def main(variant_config=None):
                             memory_path=trace_path.parent / 'agent_memory.json')
     elif agent_mode:
         raise ValueError('LOCALVOICE_AGENT must be opencode-go or opencode-zen')
+    underneath = build_underneath_client(
+        memory_path=trace_path.parent / 'underneath_memory.json')
     backend = os.getenv('LOCALVOICE_BACKEND', 'lfm3').strip().lower()
     transport = os.getenv('LOCALVOICE_TRANSPORT', 'http').strip().lower()
     client, asr_client = create_voice_clients(backend, transport, asr_url, agent is not None, variant_config)
@@ -963,7 +1001,8 @@ def main(variant_config=None):
     start_muted = os.getenv('LOCALVOICE_START_MUTED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
     assistant = Assistant(client=client, asr_client=asr_client,
                           diagnostics=Diagnostics(log_path, redact=not log_transcripts),
-                          start_muted=start_muted, session_archive=archive, agent=agent, trace_path=trace_path, variant_config=variant_config)
+                          start_muted=start_muted, session_archive=archive, agent=agent,
+                          underneath=underneath, trace_path=trace_path, variant_config=variant_config)
     server = ThreadingHTTPServer(('127.0.0.1', UI_PORT), Handler)
     server.assistant = assistant
     from self_improve import SelfImprover

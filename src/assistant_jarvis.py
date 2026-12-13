@@ -9,9 +9,11 @@ from pathlib import Path
 
 import numpy as np
 
+from agent import AgentError
 from client import Turn
 from jarvis import JARVIS_PROMPT, JarvisRuntime, SentenceStreamer, split_sentences
 from turn_job import _JarvisUnavailable
+from turn_router import failure_notice, needs_underneath, underneath_notice
 
 
 def _app():
@@ -273,6 +275,224 @@ class AssistantJarvisMixin:
         return bool(self.jarvis_mode and self._jarvis_tools_enabled is not False
                     and self.jarvis is not None)
 
+    def _current_speaker_label(self):
+        """The component that produces the spoken reply."""
+        if self._jarvis_tools_active() and self._jarvis_engine not in (None, 'lfm'):
+            return self._jarvis_voice or 'LFM3-Omni'
+        return 'LFM3-Omni'
+
+    def _set_voice_roles(self, thinker, note):
+        """Record who speaks and who thinks for the UI."""
+        with self._lock:
+            self._speaker_label = self._current_speaker_label()
+            self._thinker_label = thinker
+            self._thinker_note = note
+
+    def _agent_thinker_label(self):
+        client = self.agent
+        label = getattr(client, 'label', None) or 'Agent'
+        model = getattr(client, 'model', None)
+        if model:
+            return '%s (%s)' % (label, model)
+        return label
+
+    def _underneath_thinker_label(self):
+        client = getattr(self, 'underneath', None)
+        label = getattr(client, 'label', None) or 'Underneath model'
+        model = getattr(client, 'model', None)
+        if model:
+            return '%s (%s)' % (label, model)
+        return label
+
+    def _underneath_ready(self):
+        client = getattr(self, 'underneath', None)
+        if client is None or not callable(getattr(client, 'respond', None)):
+            return False
+        if getattr(client, 'configuration_error', None):
+            return False
+        return True
+
+    def _harder_answer_label(self):
+        if not self._jarvis_tools_active():
+            if self._underneath_ready():
+                return 'needs -Jarvis'
+            return 'not configured'
+        if self._underneath_ready():
+            return self._underneath_thinker_label()
+        return 'not configured'
+
+    def _apply_idle_voice_roles(self):
+        """Idle labels: LFM3 speaks; a configured underneath is only for harder turns."""
+        if self.agent is not None:
+            self._set_voice_roles(
+                self._agent_thinker_label(),
+                'LFM3 speaks. This model thinks for every turn.')
+            return
+        if self._underneath_ready() and self._jarvis_tools_active():
+            self._set_voice_roles(
+                'LFM3-Omni',
+                'LFM3 speaks ordinary turns. '
+                + self._underneath_thinker_label()
+                + ' thinks when a turn needs search or a harder answer.')
+            return
+        if self._underneath_ready():
+            self._set_voice_roles(
+                'LFM3-Omni',
+                'LFM3 speaks and answers on the direct-audio path. '
+                'Search and harder answers use the underneath model only with -Jarvis.')
+            return
+        self._set_voice_roles(
+            'LFM3-Omni',
+            'No underneath model is configured for search or harder answers.')
+
+    def _jarvis_history_messages(self):
+        history = []
+        runtime = self.jarvis
+        if runtime is None:
+            return history
+        for entry in list(getattr(runtime, 'history', []) or [])[-8:]:
+            if not isinstance(entry, dict):
+                continue
+            role = entry.get('role')
+            content = str(entry.get('content') or '').strip()
+            if role in ('user', 'assistant') and content:
+                history.append({'role': role, 'content': content})
+        return history
+
+    def _voice_jarvis_answer(self, answer, job, turn, receive, text, kind):
+        """Speak one finished answer on the JARVIS voice. LFM3 uses /tts."""
+        if self.jarvis is not None:
+            answer = self.jarvis.sanitize_answer(answer)
+        answer = ' '.join(str(answer or '').split()).strip()
+        if not answer:
+            raise RuntimeError('Speech synthesis returned no text.')
+        with self._lock:
+            if (self._active is not job or turn.cancel.is_set()
+                    or job.epoch != self._epoch):
+                return False
+            self._agent_phase = 'voicing'
+            turn.text_parts.append(answer)
+            turn.t_req = time.perf_counter()
+        job.jarvis_armed = True
+        job.jarvis_user = text
+        job.jarvis_answer = answer
+        job.jarvis_kind = kind
+        job.jarvis_tool = ''
+        self._wait_cover(job)
+        if self._jarvis_engine == 'lfm':
+            burst = getattr(self, '_burst_tokens', None)
+            tokens = burst(256) if callable(burst) else 256
+            self.client.tts(answer, turn, max_tokens=tokens, on_audio=receive)
+            if turn.error:
+                raise RuntimeError(turn.error)
+            if not turn.audio_samples and not turn.cancel.is_set():
+                raise RuntimeError('Speech synthesis returned no audio.')
+            if turn.truncated and not turn.cancel.is_set():
+                turn.error = ('Speech synthesis reached its length limit; '
+                              'the spoken reply may be incomplete.')
+            elif not turn.cancel.is_set():
+                turn.finish_reason = 'stop'
+            turn.done.set()
+        else:
+            self._speak_jarvis_answer(answer, turn, receive, job)
+            if turn.error:
+                raise RuntimeError(turn.error)
+        return True
+
+    def _route_jarvis_underneath(self, job, turn, receive, text):
+        """Dispatch search or harder turns. Return a notice, 'spoken', or 'cancel'.
+
+        None means the turn stays on the local LFM3 answer path.
+        A string notice is the whole spoken reply. LFM3 says that sentence
+        and is not prompted to answer the search or the harder question.
+        """
+        if not needs_underneath(text):
+            return None
+        client = getattr(self, 'underneath', None)
+        if not self._underneath_ready():
+            notice = underneath_notice(client)
+            self._set_voice_roles('not connected', notice)
+            self.diagnostics.event(
+                'underneath_unconfigured', turn_id=job.id, text_chars=len(text))
+            return notice
+        self._set_voice_roles(
+            self._underneath_thinker_label(),
+            'This model thinks. LFM3 speaks the reply.')
+        history = self._jarvis_history_messages()
+        modality = 'text' if (job.agent_input and not job.wav) else 'voice'
+
+        def searching(active):
+            with self._lock:
+                if self._active is job:
+                    self._agent_phase = 'searching' if active else 'thinking'
+
+        cover_timer = None
+        cover_audio = self.jarvis.cover_audio if self.jarvis is not None else None
+        if cover_audio is not None and len(cover_audio):
+            cover_timer = self._start_cover_timer(
+                self.cover_after_s, self._speak_jarvis_cover, job, receive)
+        started = time.perf_counter()
+        try:
+            with self._lock:
+                if (self._active is not job or turn.cancel.is_set()
+                        or job.epoch != self._epoch):
+                    return 'cancel'
+                self._agent_phase = 'thinking'
+            if getattr(client, 'supports_input_modality', False):
+                result = client.respond(
+                    text, history, turn, on_search=searching,
+                    input_modality=modality)
+            else:
+                result = client.respond(text, history, turn, on_search=searching)
+        except AgentError as exc:
+            if turn.cancel.is_set():
+                return 'cancel'
+            self.diagnostics.event(
+                'underneath_failed', turn_id=job.id, error=str(exc)[:300])
+            notice = failure_notice(exc)
+            self._set_voice_roles('not connected', notice)
+            return notice
+        except Exception as exc:
+            if turn.cancel.is_set():
+                return 'cancel'
+            self.diagnostics.event(
+                'underneath_failed', turn_id=job.id,
+                error=type(exc).__name__ + ': ' + str(exc)[:240])
+            notice = failure_notice(exc)
+            self._set_voice_roles('not connected', notice)
+            return notice
+        finally:
+            job.agent_s += round(time.perf_counter() - started, 3)
+            self._stop_cover_timer(cover_timer)
+        if result is None or turn.cancel.is_set():
+            return 'cancel'
+        if not isinstance(result, tuple) or len(result) != 2:
+            notice = failure_notice(AgentError('the underneath model returned an unexpected reply'))
+            self._set_voice_roles('not connected', notice)
+            return notice
+        answer, sources = result
+        answer = ' '.join(str(answer or '').split()).strip()
+        if not answer:
+            notice = failure_notice(AgentError('the underneath model returned an empty reply'))
+            self._set_voice_roles('not connected', notice)
+            return notice
+        job.sources = self._safe_agent_sources(sources or [])
+        job.agent_trace = getattr(client, 'last_trace', None)
+        self.diagnostics.event(
+            'jarvis_underneath', turn_id=job.id,
+            provider=getattr(client, 'label', None),
+            model=getattr(client, 'model', None),
+            answer_chars=len(answer))
+        if turn.request_observer:
+            turn.request_observer({
+                'protocol': 'underneath',
+                'provider': getattr(client, 'label', None),
+                'model': getattr(client, 'model', None),
+                'text': text[:500],
+            })
+        self._voice_jarvis_answer(answer, job, turn, receive, text, 'underneath')
+        return 'spoken'
+
     def _record_jarvis_history(self, job, turn):
         """Record final JARVIS history with heard/interrupted metadata.
 
@@ -387,7 +607,9 @@ class AssistantJarvisMixin:
             tts_turn = Turn()
             tts_turn.cancel = turn.cancel
             callback = on_chunk if on_chunk is not None else (lambda audio: None)
-            self.client.tts(segment, tts_turn, max_tokens=256,
+            burst = getattr(self, '_burst_tokens', None)
+            tokens = burst(256) if callable(burst) else 256
+            self.client.tts(segment, tts_turn, max_tokens=tokens,
                             on_audio=callback)
             if tts_turn.error:
                 raise RuntimeError(tts_turn.error)
@@ -618,6 +840,9 @@ class AssistantJarvisMixin:
                 if (self._active is not job or turn.cancel.is_set()
                         or job.epoch != self._epoch):
                     return
+            self._set_voice_roles(
+                'Local tools',
+                'A deterministic tool answered. LFM3 speaks.')
             answer = self.jarvis.tool_answer(name, result)
             sources = (result[1] if (name == 'get_weather'
                                      and isinstance(result, (tuple, list))
@@ -647,7 +872,9 @@ class AssistantJarvisMixin:
                             or job.epoch != self._epoch):
                         return
                     self._agent_phase = 'voicing'
-                self.client.tts(answer, turn, max_tokens=256, on_audio=receive)
+                burst = getattr(self, '_burst_tokens', None)
+                tokens = burst(256) if callable(burst) else 256
+                self.client.tts(answer, turn, max_tokens=tokens, on_audio=receive)
                 if turn.error:
                     raise RuntimeError(turn.error)
                 if not turn.audio_samples and not turn.cancel.is_set():
@@ -663,6 +890,17 @@ class AssistantJarvisMixin:
                 if turn.error:
                     raise RuntimeError(turn.error)
             return
+        route = self._route_jarvis_underneath(job, turn, receive, text)
+        if route in ('spoken', 'cancel'):
+            return
+        if isinstance(route, str) and route.strip():
+            # The notice is the whole reply. Prompting JARVIS here would ask
+            # the voice model to invent a search result or a harder answer.
+            notice = route.strip()
+            self._set_voice_roles('not connected', notice)
+            self._voice_jarvis_answer(notice, job, turn, receive, text, 'notice')
+            return
+        self._set_voice_roles('LFM3-Omni', 'LFM3 speaks and answers.')
         with self._lock:
             prompt = self.jarvis.build_prompt(text)
             stats = dict(getattr(self.jarvis, 'last_prompt_stats', {}) or {})
@@ -678,7 +916,9 @@ class AssistantJarvisMixin:
         def generate_answer(prompt_text, on_text=None):
             started = time.perf_counter()
             try:
-                self.client.chat_text(prompt_text, turn, True, max_tokens=192,
+                burst = getattr(self, '_burst_tokens', None)
+                tokens = burst(192) if callable(burst) else 192
+                self.client.chat_text(prompt_text, turn, True, max_tokens=tokens,
                                       on_audio=None, require_audio=False,
                                       on_text=on_text, collect_audio=False)
             finally:
@@ -878,6 +1118,11 @@ class AssistantJarvisMixin:
         generate-check-then-speak path.
         """
         if self.jarvis is None:
+            return False
+        zone = self._thermal_zone() if hasattr(self, '_thermal_zone') else 'nominal'
+        if zone in ('warm', 'hot', 'critical'):
+            # Text generation and /tts are both full GPU passes. Do not run
+            # the second one while the first is still producing audio.
             return False
         for entry in list(getattr(self.jarvis, 'history', []) or []):
             if (entry.get('role') == 'assistant'

@@ -28,4 +28,5 @@ exec "$RUNNER_DIR/llama-server" -m "$MODEL" -mm "$PROJECTOR" \
   -ngl "${NGL:-99}" -np "${LOCALVOICE_PARALLEL:-1}" \
   --flash-attn "${LOCALVOICE_FLASH_ATTN:-on}" --cache-type-k "${LOCALVOICE_KV_TYPE:-q8_0}" --cache-type-v "${LOCALVOICE_KV_TYPE:-q8_0}" \
   --ctx-size "${LOCALVOICE_CONTEXT_SIZE:-${CTX:-4096}}" \
+  --poll "${LOCALVOICE_LLAMA_POLL:-0}" \
   --host 127.0.0.1 --port "${LOCALVOICE_LFM3_PORT:-${PORT:-8080}}" "${EXTRA_FLAGS[@]}" "$@"

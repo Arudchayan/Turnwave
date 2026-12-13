@@ -6,7 +6,9 @@ SSE client remains the default for the pinned LFM2.5 runner.
 
 The client is deliberately turn-oriented: the app sends a completed user WAV,
 commits it, and streams the response. A persistent socket keeps conversation
-context between turns. `first=True` opens a fresh socket, which is how the app
+context between turns until the app releases it. llama.cpp holds that socket
+as a processing task with 0 decoded tokens, so an idle UI closes it and the
+next turn reconnects. `first=True` opens a fresh socket, which is how the app
 expresses a context reset after an interruption.
 """
 import base64
@@ -71,6 +73,7 @@ class RealtimeClient:
         self._rolling_turns = collections.deque(maxlen=4)
         self._preserve_rolling_on_first = False
         self._pending_user_transcript = ""
+        self._idle_context = ""
         self.sample_rate = 24000
         self.output_sample_rate = 24000
         self.request_lock = threading.Lock()
@@ -210,6 +213,7 @@ class RealtimeClient:
         with self._lock:
             rollover_summary = ''
             if first:
+                self._idle_context = ''
                 saved_pending = self._pending_user_transcript
                 self._context_turns = 0
                 if self._preserve_rolling_on_first:
@@ -232,6 +236,9 @@ class RealtimeClient:
                     rollover_summary = self.rolling_context_summary()
                 self._close_locked()
             if self._ws is None:
+                if not rollover_summary and self._idle_context:
+                    rollover_summary = self._idle_context
+                    self._idle_context = ''
                 instructions = self._effective_system_prompt(rollover_summary=rollover_summary)
                 self._ws = self._connect(instructions, ('text', 'audio'),
                                          self.max_output_tokens)
@@ -244,6 +251,27 @@ class RealtimeClient:
                 ws.close()
             except Exception:
                 pass
+
+    def release_idle_slot(self):
+        """Close an idle conversation socket so the single model slot is free.
+
+        llama.cpp keeps the open socket as a processing task with 0 decoded
+        tokens. A turn that already holds ``request_lock`` is left untouched.
+        """
+        if not self.request_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                if self._ws is None:
+                    return False
+                summary = self.rolling_context_summary()
+                if summary:
+                    self._idle_context = summary
+                self._context_turns = 0
+                self._close_locked()
+            return True
+        finally:
+            self.request_lock.release()
 
     def close(self):
         with self._lock:

@@ -74,6 +74,20 @@ sound, VRAM, context and thermal behavior are in
 
 [Change log](CHANGELOG.md) · [Experiment ledger](EXPERIMENTS.md)
 
+### Weight-space research workbench
+
+Run `python -m scripts.weight_lab` and open <http://127.0.0.1:8110/> to inspect
+local safetensors, compare checkpoint deltas, and preview controlled single-tensor
+edits. A separate activation view measures token/layer activity through opt-in
+CPU text tracing, rather than pretending weights switch on or off. Optional
+exports create separate, integrity-checked checkpoint copies; originals and the
+live voice model stay unchanged.
+The **Direction studies** view tracks immutable hypotheses and reserved test
+cases, visualizes delta-SVD responses, and measures finite-step sensitivity and
+rollback/transplant controls. Run history, hashes, and interpretation notes stay
+local; token-score effects are not automatic semantic labels.
+See [Weight Lab](scripts/WEIGHT_LAB.md) for supported techniques and limitations.
+
 ```mermaid
 flowchart LR
     Mic[Microphone] --> Capture[Echo processing / VAD / capture]

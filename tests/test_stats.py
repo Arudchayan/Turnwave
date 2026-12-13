@@ -1,4 +1,7 @@
+import numpy as np
 import pytest
+
+from benchmarks import stats
 
 from benchmarks.stats import (
     cohen_kappa,
@@ -82,3 +85,36 @@ def test_paired_bootstrap_interval_contains_estimate():
 def test_paired_bootstrap_empty_raises():
     with pytest.raises(ValueError):
         paired_bootstrap_ci([])
+
+
+@pytest.mark.parametrize("n", [1, 17, 500])
+@pytest.mark.parametrize("seed", [0, 7])
+def test_paired_bootstrap_matches_unbatched_reference(n, seed):
+    values = np.linspace(-0.7, 0.9, n)
+    resamples = 529
+    rng = np.random.default_rng(seed)
+    means = values[rng.integers(0, n, size=(resamples, n))].mean(axis=1)
+    alpha = (1.0 - 0.95) / 2.0
+    low, high = np.quantile(means, [alpha, 1.0 - alpha])
+    assert paired_bootstrap_ci(values, n_resamples=resamples, seed=seed) == {
+        "estimate": float(values.mean()),
+        "low": float(low),
+        "high": float(high),
+    }
+
+
+def test_paired_bootstrap_bounds_index_allocations(monkeypatch):
+    real_rng = np.random.default_rng(0)
+    shapes = []
+
+    class RecordingRng:
+        def integers(self, low, high, *, size):
+            shapes.append(size)
+            return real_rng.integers(low, high, size=size)
+
+    monkeypatch.setattr(stats.np.random, "default_rng", lambda seed: RecordingRng())
+    paired_bootstrap_ci(np.linspace(-1, 1, 500), n_resamples=2000)
+    # At most 1 MiB each for int64 indices and gathered float64 values.
+    assert max(rows * columns * 8 for rows, columns in shapes) <= 1024 * 1024
+    assert sum(rows for rows, _ in shapes) == 2000
+    assert len(shapes) > 1

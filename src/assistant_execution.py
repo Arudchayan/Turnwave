@@ -47,6 +47,34 @@ def _np():
 class AssistantExecutionMixin:
     """Methods for turn execution, audio/text submission, and the playback loop."""
 
+    def _acquire_generation(self, turn, timeout=20.0):
+        """Wait until the previous model call has finished.
+
+        Playback can release its lock before a cancelled generation returns.
+        The next turn must not start a second full generation on the same GPU.
+        """
+        lock = getattr(self, '_generation_lock', None)
+        if lock is None:
+            return True
+        clock = _time()
+        deadline = clock.monotonic() + float(timeout)
+        while not turn.cancel.is_set():
+            if lock.acquire(blocking=False):
+                return True
+            if clock.monotonic() >= deadline:
+                return False
+            clock.sleep(0.05)
+        return False
+
+    def _release_generation(self):
+        lock = getattr(self, '_generation_lock', None)
+        if lock is None:
+            return
+        try:
+            lock.release()
+        except RuntimeError:
+            return
+
     def _say(self, text):
         with self._lock:
             self._next_id += 1
@@ -150,7 +178,15 @@ class AssistantExecutionMixin:
                 self.diagnostics.event('archive_error', turn_id=job.id, error=str(exc))
         turn.request_observer = None if self.agent and not job.test else lambda payload: self._archive_call(job, 'record_request', payload)
         def produce():
+            held = False
             try:
+                held = self._acquire_generation(turn)
+                if not held:
+                    if not turn.cancel.is_set():
+                        turn.error = (
+                            'The voice model is still busy. '
+                            'I will not start a second reply on top of playback.')
+                    return
                 self._thermal_backoff()
                 if self.variant_config is not None:
                     with self._lock:
@@ -206,6 +242,9 @@ class AssistantExecutionMixin:
                     else:
                         self.client.tts('Speaker check. One, two, three.', turn, on_audio=receive)
                 elif self.agent:
+                    self._set_voice_roles(
+                        self._agent_thinker_label(),
+                        'LFM3 speaks. This model thinks.')
                     if job.agent_input:
                         text = job.agent_input
                         job.asr_s = 0.0
@@ -342,10 +381,13 @@ class AssistantExecutionMixin:
                 if not turn.cancel.is_set():
                     turn.error = str(exc)
             finally:
+                if held:
+                    self._release_generation()
                 self.diagnostics.event('generation_end', turn_id=job.id, cancelled=turn.cancel.is_set(), error=turn.error, finish_reason=turn.finish_reason, text_chars=len(turn.text), audio_s=round(turn.audio_samples/24000, 3), first_audio_s=turn.ttft, first_text_s=turn.first_text, first_event_s=turn.first_event, request_queue_s=turn.queue_s, headers_s=turn.headers_s)
                 self._archive_call(job, 'finish_generation', turn)
                 self._close_job_half(job, generation=True)
                 job.produced.set()
+                self._release_idle_model_slot()
         def chunks():
             while not turn.cancel.is_set():
                 try:
@@ -417,6 +459,7 @@ class AssistantExecutionMixin:
                     self._record_jarvis_history(job, turn)
                 if job.epoch == self._epoch:
                     self._replace(job.reply_id, 'assistant: [interrupted]')
+                self._release_idle_model_slot()
                 return
             request = None
             play_t0 = _time().perf_counter()
@@ -528,6 +571,7 @@ class AssistantExecutionMixin:
                         if self.status != 'recording':
                             self.status = 'listening'
                         self.front.clear_playback()
+                self._release_idle_model_slot()
                 pb_stats = getattr(self.player, 'stats', {}) or {}
                 agent_checks = (job.agent_trace or {}).get('checks') or {}
                 checks = self._turn_checks(job, pb_stats, agent_checks)

@@ -277,12 +277,14 @@ class AssistantTurnMixin:
     def _speak_answer(self, answer, turn, receive):
         """Synthesize short answers in one call; pipeline multi-sentence answers for fast first audio."""
         text = answer.strip()
+        burst = getattr(self, '_burst_tokens', None)
+        tokens = burst(512) if callable(burst) else 512
         if len(text) <= 110:
-            self.client.tts(text, turn, max_tokens=512, on_audio=receive)
+            self.client.tts(text, turn, max_tokens=tokens, on_audio=receive)
             return
         sentences = [s.strip() for s in re.split(r'(?<=[.!?])(?<!\b[A-Za-z]\.)\s+', text) if s.strip()]
         if len(sentences) <= 1:
-            self.client.tts(text, turn, max_tokens=512, on_audio=receive)
+            self.client.tts(text, turn, max_tokens=tokens, on_audio=receive)
             return
         segments = []
         current = ''
@@ -299,7 +301,7 @@ class AssistantTurnMixin:
         if current:
             segments.append(current)
         if len(segments) <= 1:
-            self.client.tts(text, turn, max_tokens=512, on_audio=receive)
+            self.client.tts(text, turn, max_tokens=tokens, on_audio=receive)
             return
         first_ttft = None
         for idx, segment in enumerate(segments):
@@ -309,7 +311,7 @@ class AssistantTurnMixin:
                 turn.done.clear()
                 turn.finish_reason = None
                 turn.request_observer = None
-            self.client.tts(segment, turn, max_tokens=512, on_audio=receive)
+            self.client.tts(segment, turn, max_tokens=tokens, on_audio=receive)
             if first_ttft is None and turn.ttft is not None:
                 first_ttft = turn.ttft
         if first_ttft is not None:
@@ -365,6 +367,7 @@ class AssistantTurnMixin:
 
     def _run_local_turn(self, job, turn, receive):
         """Normal LFM turn: direct audio input/output, no ASR or tool route."""
+        self._set_voice_roles('LFM3-Omni', 'LFM3 hears and answers.')
         capped_tokens = self._apply_thermal_token_cap(turn)
         if job.agent_input and not job.wav:
             chat_text = getattr(self.client, 'chat_text', None)

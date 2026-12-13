@@ -448,6 +448,33 @@ def test_reversible_sustained_barge_in_commits_and_submits():
         assistant.close()
 
 
+def test_eot_commit_does_not_cancel_a_short_reversible_overlap():
+    # Two 200 ms blocks stay under the 450 ms backchannel window. An early
+    # completion commit must resume the reply instead of submitting the overlap.
+    front = ScriptedFront([(True, True, False, True, 0),
+                           (True, False, False, True, 0),
+                           (False, False, False, False, 400)])
+    player, client = GainPlayer(), LongClient()
+    eot = FakeEOT()
+    assistant = Assistant(mic=FakeMic(), player=player, front=front,
+                          client=client, floor_mode='reversible', eot=eot)
+    assistant._spawn(assistant._loop)
+    try:
+        job = assistant.submit_audio(np.ones(8000, np.float32) * .1)
+        wait_for(lambda: player.playing)
+        assistant.mic.q.put(np.ones(3200, np.float32) * .1)
+        wait_for(lambda: front.calls >= 1)
+        assistant.mic.q.put(np.ones(3200, np.float32) * .1)
+        assistant.mic.q.put(np.zeros(3200, np.float32))
+        wait_for(lambda: eot.calls >= 1)
+        wait_for(lambda: player.gains and player.gains[-1][0] == 1.0)
+        assert not job.turn.cancel.is_set()
+        assert len(client.calls) == 1
+        assert assistant.floor.state == 'idle'
+    finally:
+        assistant.close()
+
+
 def test_reversible_default_window_preserves_a_400ms_backchannel():
     # 400 ms is longer than the old 250 ms cutoff but below the shipped 450 ms
     # window. It must resume playback instead of cancelling the reply.
@@ -734,6 +761,50 @@ def test_submit_audio_checks_the_half_guard(monkeypatch):
         assert assistant.client.calls == []
         assert any(event['event'] == 'submit_discarded'
                    for event in assistant.diagnostics.recent())
+    finally:
+        assistant.close()
+
+
+def test_verified_full_duplex_survives_double_talk_then_rechecks():
+    class EchoFront(ScriptedFront):
+        def __init__(self):
+            super().__init__([(False, False, False)])
+            self.metrics = {}
+
+        def echo_metrics(self):
+            return dict(self.metrics)
+
+    front = EchoFront()
+    assistant = Assistant(mic=FakeMic(), player=GainPlayer(), front=front,
+                          client=LongClient(), floor_mode='reversible')
+    try:
+        front.metrics = dict(erle_db=22.0, erle_samples=16, far_rms=.02,
+                             residual_level=.001, residual_ratio=.05,
+                             echo_score=.9, aec=True, aec_error=None,
+                             full_duplex_reliable=True)
+        assistant._check_duplex_reliability()
+        assert assistant.duplex_mode == 'full'
+        assert assistant._duplex_verified is True
+        # User speech lowers ERLE and raises the residual. The verified
+        # playback has to stay full duplex so the floor can still judge it.
+        front.metrics = dict(erle_db=12.0, erle_samples=20, far_rms=.02,
+                             residual_level=.04, residual_ratio=.8,
+                             echo_score=.3, aec=True, aec_error=None,
+                             full_duplex_reliable=False)
+        assistant._check_duplex_reliability()
+        assert assistant.duplex_mode == 'full'
+        front.metrics = dict(erle_db=12.0, far_rms=0.0, full_duplex_reliable=False,
+                             aec=True, aec_error=None)
+        assistant._check_duplex_reliability()
+        assert assistant.duplex_mode == 'full'
+        assert assistant._duplex_verified is False
+        front.metrics = dict(erle_db=6.2, erle_samples=16, far_rms=.02,
+                             residual_level=.02, residual_ratio=.6,
+                             echo_score=.4, aec=True, aec_error=None,
+                             full_duplex_reliable=False)
+        assistant._check_duplex_reliability()
+        assert assistant.duplex_mode == 'half'
+        assert 'low_erle' in assistant.duplex_warning
     finally:
         assistant.close()
 

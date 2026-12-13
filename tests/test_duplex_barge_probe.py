@@ -20,6 +20,23 @@ def test_synthetic_tracks_keep_silence_and_pause_boundaries():
     assert np.count_nonzero(utterance) == 9600
 
 
+def test_barge_overlap_repeats_a_short_burst_past_the_backchannel_window():
+    far = np.ones(48000, dtype=np.float32)
+    ones = np.ones(16000, dtype=np.float32)
+    _, sustained = build_tracks('sustained', far, ones)
+    _, short = build_tracks('short_fragment', far, ones)
+    assert np.count_nonzero(sustained) == round(.9 * 16000)
+    assert np.count_nonzero(short) == round(.22 * 16000)
+    near = np.zeros(16000, dtype=np.float32)
+    near[3200:6400] = 1
+    _, voice = build_tracks('barge_overlap', far, near)
+    assert not np.any(voice[:24000])
+    active = np.flatnonzero(voice)
+    assert active.size > 450 * 16
+    assert active[0] == 24000
+    assert active[-1] - active[0] + 1 == active.size
+
+
 def test_frame_acknowledgment_waits_for_next_read():
     q = StepQueue()
     q.put('frame')

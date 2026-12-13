@@ -25,6 +25,7 @@ def test_start_launcher_derives_paths_and_pins_the_4gb_config():
     assert '/mnt/e/Repos' not in text
     assert '$(ConvertTo-WslPath $repo)/scripts/start_lfm3_product.sh' in text
     assert "$env:MMOFFLOAD = '0'" in text
+    assert "$env:LOCALVOICE_LLAMA_POLL = '0'" in text
     assert "$env:LOCALVOICE_CONTEXT_SIZE = [string]$ContextSize" in text
     assert "'LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD'" in text
 
@@ -34,6 +35,11 @@ def test_start_launcher_keeps_jarvis_tools_opt_in_and_piper_explicit():
     assert "$env:LOCALVOICE_JARVIS_TOOLS = '1'" in text
     assert "$env:LOCALVOICE_TTS = if ($JarvisVoice) { 'piper' } else { 'lfm' }" in text
     assert "$env:LOCALVOICE_TTS = 'kokoro'" not in text
+    assert "$env:LOCALVOICE_DUPLEX = 'full'" in text
+    assert "$env:LOCALVOICE_DUPLEX = 'half'" in text
+    assert 'LOCALVOICE_UNDERNEATH' in text
+    assert 'Remove-Item Env:LOCALVOICE_AGENT' in text
+    assert 'Remove-Item Env:LOCALVOICE_UNDERNEATH' not in text
 
 
 def test_start_launcher_honors_an_existing_tts_site():

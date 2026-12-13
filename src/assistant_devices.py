@@ -7,6 +7,7 @@ import threading
 import time
 
 from audio_io import Mic, list_input_devices
+from duplex import FULL_DUPLEX_MAX_ECHO_SCORE, FULL_DUPLEX_MIN_ERLE_DB
 import system_health
 from turn_job import Job
 
@@ -148,14 +149,29 @@ class AssistantDeviceMixin:
         return dict(metrics) if isinstance(metrics, dict) else None
 
     def _check_duplex_reliability(self, metrics=None):
-        """Downgrade an explicit full-duplex run when measured ERLE is too low."""
+        """Downgrade an explicit full-duplex run when measured ERLE is too low.
+
+        A verified far-active period stays in full duplex. Double talk lowers
+        ERLE and raises the residual, and treating that as a failed canceller
+        would drop the overlap before the floor can judge it. The next silent
+        far end clears the verification so a later reply is measured again.
+        """
         if self.duplex_mode != 'full':
             return
         metrics = metrics if metrics is not None else self._echo_metrics()
-        if not metrics or not float(metrics.get('far_rms') or 0):
+        if not metrics:
+            return
+        if not float(metrics.get('far_rms') or 0):
+            self._duplex_verified = False
             return
         if metrics.get('full_duplex_reliable'):
+            self._duplex_verified = True
             return
+        if getattr(self, '_duplex_verified', False):
+            if metrics.get('aec_error') or not metrics.get('aec', True):
+                self._duplex_verified = False
+            else:
+                return
         minimum = int(metrics.get('min_erle_samples') or 12)
         samples = metrics.get('erle_samples')
         # An explicit sample count below the minimum means the gate is still
@@ -176,13 +192,13 @@ class AssistantDeviceMixin:
             reason = 'no_aec'
         elif metrics.get('aec_error'):
             reason = 'aec_error'
-        elif erle < 15:
+        elif erle < FULL_DUPLEX_MIN_ERLE_DB:
             reason = 'low_erle'
         elif float(metrics.get('residual_level') or 0) > .01:
             reason = 'residual_level'
         elif float(metrics.get('residual_ratio') or 0) > .5:
             reason = 'residual_ratio'
-        elif float(metrics.get('echo_score') or 0) > .5:
+        elif float(metrics.get('echo_score') or 0) > FULL_DUPLEX_MAX_ECHO_SCORE:
             reason = 'echo_score'
         self.duplex_mode = 'half'
         self.duplex_warning = (
@@ -371,6 +387,61 @@ class AssistantDeviceMixin:
         scale = float(advice.get("max_tokens_scale", 1.0) or 1.0)
         scaled = int(round(tokens * scale))
         return max(32, min(tokens, scaled))
+
+    def _thermal_zone(self):
+        """Warm/hot/critical only after this process has a temperature sample.
+
+        A missing sample stays nominal. Tests and a cold start must not inherit
+        another process's GPU reading, and the capture loop must not query
+        nvidia-smi on every audio block.
+        """
+        now = time.monotonic()
+        snap = getattr(self, '_last_health_snapshot', None)
+        temp_key = snap.get('temp_c') if isinstance(snap, dict) else None
+        if (now - float(getattr(self, '_thermal_zone_at', 0.0) or 0.0) < 1.0
+                and getattr(self, '_thermal_zone_key', None) == temp_key):
+            cached = getattr(self, '_thermal_zone_cached', None)
+            if cached in ('nominal', 'warm', 'hot', 'critical'):
+                return cached
+        zone = 'nominal'
+        if isinstance(snap, dict) and snap.get('temp_c') is not None:
+            try:
+                advice = self.thermal_advice(snap)
+            except Exception:
+                advice = {}
+            if isinstance(advice, dict):
+                candidate = str(advice.get('zone') or 'nominal')
+                if candidate in ('nominal', 'warm', 'hot', 'critical'):
+                    zone = candidate
+        self._thermal_zone_cached = zone
+        self._thermal_zone_key = temp_key
+        self._thermal_zone_at = now
+        return zone
+
+    def capture_budget_s(self):
+        """Shorten a duplex capture when the GPU is warm or hot."""
+        return {'nominal': 20.0, 'warm': 8.0, 'hot': 4.0, 'critical': 0.0}[self._thermal_zone()]
+
+    def capture_thermal_action(self):
+        """Pause capture when critical, and stop listening over playback when hot."""
+        zone = self._thermal_zone()
+        if zone == 'critical':
+            return 'pause'
+        if zone == 'hot':
+            return 'downgrade'
+        return 'allow'
+
+    def _burst_tokens(self, base_tokens):
+        """Cap one generation burst from a real temperature sample."""
+        try:
+            base = int(base_tokens)
+        except (TypeError, ValueError):
+            return base_tokens
+        snap = getattr(self, '_last_health_snapshot', None)
+        if not isinstance(snap, dict) or snap.get('temp_c') is None:
+            return base
+        scaled = self._thermal_max_tokens(base, snap)
+        return base if scaled is None else scaled
 
     def _note_playback_health(self, stats):
         """Grow the cushion only after measured playback underflow."""

@@ -1,10 +1,12 @@
 # One-command Turnwave: keep the 2B model hot, use the fast LFM direct-audio
 # path, and open the loopback UI.
 #
-#   pwsh -File scripts/start_turnwave.ps1                 # fast LFM voice + direct persona
+#   pwsh -File scripts/start_turnwave.ps1                 # LFM voice, full duplex with echo downgrade
+#   pwsh -File scripts/start_turnwave.ps1 -HalfDuplex     # speaker-safe half duplex
 #   pwsh -File scripts/start_turnwave.ps1 -Heretic        # Heretic 5-trial research candidate
 #   pwsh -File scripts/start_turnwave.ps1 -Strong         # classic abliterated strong candidate
-#   pwsh -File scripts/start_turnwave.ps1 -Jarvis         # deterministic tools/ASR, LFM voice
+#   pwsh -File scripts/start_turnwave.ps1 -Jarvis         # tools/ASR, LFM voice, optional underneath
+#   pwsh -File scripts/start_turnwave.ps1 -Jarvis -Underneath custom
 #   pwsh -File scripts/start_turnwave.ps1 -JarvisVoice    # deterministic tools/ASR, Piper Alan
 #   pwsh -File scripts/start_turnwave.ps1 -NoServer       # app only
 #   pwsh -File scripts/start_turnwave.ps1 -ContextSize 1536
@@ -14,6 +16,8 @@ param(
     [switch]$JarvisVoice,
     [switch]$Heretic,
     [switch]$Strong,
+    [switch]$HalfDuplex,
+    [string]$Underneath = '',
     [ValidateSet(1024, 1280, 1536)][int]$ContextSize = 1280
 )
 $ErrorActionPreference = 'Stop'
@@ -75,6 +79,20 @@ $env:LOCALVOICE_TRANSPORT = if ($jarvisMode) { 'http' } else { 'realtime' }
 $env:LOCALVOICE_SERVER = "http://127.0.0.1:$voicePort"
 $env:LOCALVOICE_REALTIME = "ws://127.0.0.1:$voicePort/v1/realtime"
 $env:LOCALVOICE_FLOOR_MODE = 'reversible'
+# Ask for full duplex. The app keeps the reversible floor and downgrades to
+# half duplex when measured echo cancellation is too weak. -HalfDuplex skips
+# that request and keeps the speaker-safe microphone guard.
+if ($HalfDuplex) {
+    $env:LOCALVOICE_DUPLEX = 'half'
+} else {
+    $env:LOCALVOICE_DUPLEX = 'full'
+}
+if ($Underneath -and $Underneath -notin @('opencode-go', 'opencode-zen', 'custom')) {
+    throw "-Underneath must be opencode-go, opencode-zen, or custom"
+}
+if ($Underneath) {
+    $env:LOCALVOICE_UNDERNEATH = $Underneath
+}
 $env:LOCALVOICE_EOT_MODEL = 'smart-turn'
 $env:LOCALVOICE_EOT_TIMEOUT_MS = '2000'
 # 1100 ms clears the measured 560-980 ms sentence-pause band; 600 ms did not.
@@ -91,7 +109,7 @@ $env:MMOFFLOAD = '0'
 # context size and projector-offload switch so -ContextSize and the measured
 # 4 GB profile reach the server.
 $wslEnv = @($env:WSLENV -split ':' | Where-Object { $_ })
-foreach ($name in @('LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD', 'LOCALVOICE_LFM3_PORT', 'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_RESEARCH_MODEL', 'LOCALVOICE_LFM3_RESEARCH_PROJECTOR')) {
+foreach ($name in @('LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD', 'LOCALVOICE_LFM3_PORT', 'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_RESEARCH_MODEL', 'LOCALVOICE_LFM3_RESEARCH_PROJECTOR', 'LOCALVOICE_LLAMA_POLL')) {
     if ($wslEnv -notcontains $name) {
         $wslEnv += $name
     }
@@ -101,13 +119,18 @@ if (-not $env:LOCALVOICE_START_MUTED) {
     $env:LOCALVOICE_START_MUTED = '1'
 }
 $env:LOCALVOICE_KV_TYPE = 'q8_0'
+# llama.cpp defaults to poll 50, which busy-waits and can pin a core while the
+# resident server has no request. 0 sleeps until the next turn.
+$env:LOCALVOICE_LLAMA_POLL = '0'
 $env:LOCALVOICE_FLASH_ATTN = 'on'
 $env:LOCALVOICE_PARALLEL = '1'
 $env:LOCALVOICE_PREBUFFER_MS = '300'
 $env:LOCALVOICE_TEMP = '0'
 
-# This launcher owns the local voice backend; do not inherit cloud-agent or
-# split-ASR settings from the parent shell.
+# This launcher owns the local voice backend. LOCALVOICE_AGENT would make the
+# cloud model the whole conversation, so a parent shell must not turn that on.
+# LOCALVOICE_UNDERNEATH is the optional thinker for search and harder answers;
+# leave it in place when the caller set it or passed -Underneath.
 Remove-Item Env:LOCALVOICE_AGENT -ErrorAction SilentlyContinue
 Remove-Item Env:LOCALVOICE_ASR_SERVER -ErrorAction SilentlyContinue
 Remove-Item Env:LOCALVOICE_LFM3_RESEARCH_SERVER -ErrorAction SilentlyContinue
@@ -176,7 +199,12 @@ function Test-VoiceServer {
 $outputs = Join-Path $repo 'outputs'
 New-Item -ItemType Directory -Force -Path $outputs | Out-Null
 
-Write-Host "Voice mode: $modeLabel; server context: $ContextSize tokens."
+$duplexLabel = if ($HalfDuplex) {
+    'half duplex'
+} else {
+    'full duplex (downgrades if echo cancellation is weak)'
+}
+Write-Host "Voice mode: $modeLabel; duplex: $duplexLabel; server context: $ContextSize tokens."
 if (-not $NoServer -and -not (Test-VoiceServer)) {
     Write-Host 'Starting the local LFM3-Omni-2B server...'
     # Quote the derived Linux path so checkouts with spaces still work.
@@ -184,14 +212,41 @@ if (-not $NoServer -and -not (Test-VoiceServer)) {
     $server = Start-Process -FilePath 'wsl' -ArgumentList $wslArguments `
       -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $outputs 'turnwave-server.log') `
       -RedirectStandardError (Join-Path $outputs 'turnwave-server.err')
+    # A finished load of this Q4_K_M model reached "listening" at about 68s.
+    # The first start returned at about 55s because the Windows wsl.exe handle
+    # reported HasExited while the model was still loading. Keep polling
+    # /health for a cold 4 GB load, and do not start a second server.
     $ready = $false
-    for ($i = 0; $i -lt 90; $i++) {
+    $handleExited = $false
+    $exitCode = $null
+    $deadline = (Get-Date).AddSeconds(240)
+    while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
         if (Test-VoiceServer) { $ready = $true; break }
-        if ($server.HasExited) { break }
+        if ($handleExited) { continue }
+        $exited = $false
+        try {
+            $server.Refresh()
+            $exited = [bool]$server.HasExited
+        } catch {
+            $exited = $false
+        }
+        if ($exited) {
+            $handleExited = $true
+            try { $exitCode = $server.ExitCode } catch { $exitCode = $null }
+            Write-Host "Voice server process handle exited (code $exitCode) before /health. Still waiting for the voice server without starting another one."
+        }
     }
     if (-not $ready) {
-        throw "The voice server did not become healthy. See outputs\turnwave-server.err"
+        $tail = ''
+        $errPath = Join-Path $outputs 'turnwave-server.err'
+        if (Test-Path -LiteralPath $errPath) {
+            $lines = @(Get-Content -LiteralPath $errPath -Tail 12 -ErrorAction SilentlyContinue)
+            if ($lines.Count) { $tail = ' ' + ($lines -join ' | ') }
+        }
+        $exitNote = ''
+        if ($handleExited) { $exitNote = " Process handle exit code: $exitCode." }
+        throw "The voice server did not become healthy.$exitNote See outputs\turnwave-server.err$tail"
     }
     Write-Host 'Voice server ready.'
 } elseif (Test-VoiceServer) {

@@ -115,6 +115,7 @@ def test_product_launcher_derives_its_root_and_applies_the_4gb_config(product_la
     args = result.stdout.splitlines()
     assert '--no-mmproj-offload' in args
     assert args[args.index('--ctx-size') + 1] == '1280'
+    assert args[args.index('--poll') + 1] == '0'
     assert '-np' in args and args[args.index('-np') + 1] == '1'
     assert args[args.index('--flash-attn') + 1] == 'on'
 

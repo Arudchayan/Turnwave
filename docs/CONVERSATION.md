@@ -27,9 +27,10 @@ The first Smart Turn use downloads its model from Hugging Face. Then launch:
 pwsh -File scripts/start_turnwave.ps1
 ```
 
-The launcher starts the LFM3 server on `127.0.0.1:8080` if it is not already
-healthy, keeps it hot, and opens the app at <http://127.0.0.1:8000/>. The
-default is the fast direct-audio path with the JARVIS persona, LFM3's own
+The launcher starts the LFM3 server on `127.0.0.1:8090` if it is not already
+healthy, keeps it hot, and opens the app at <http://127.0.0.1:8100/>. Windows
+Hyper-V can reserve ports 8000 and 8080. The default is the fast direct-audio
+path with the JARVIS persona, LFM3's own
 voice, the reversible floor, Smart Turn with a 1100 ms first-query and commit
 floor and a 2.0 s cap, a 1280-token 4 GB context, `MMOFFLOAD=0` for the
 multimodal projector, and an 8-turn context window. `-ContextSize 1536` opts
@@ -51,8 +52,8 @@ settings can be changed by restarting only `src/app.py`.
 | Backend | `lfm3` | The 2B model; LFM2.5-Audio is legacy |
 | JARVIS | direct-audio persona by default; `-Jarvis` for tools/ASR | The default path keeps LFM3 direct audio; `-Jarvis` adds transcription, rolling history and deterministic tools |
 | Voice | LFM3's own | `-JarvisVoice` = Piper Alan; the launcher does not select Kokoro (see [README](../README.md#optional-cpu-voices-piper-and-kokoro)) |
-| Duplex | Half duplex | Microphone input is discarded while playback is active and for the echo tail; full duplex is an explicit experiment |
-| Barge-in | Off in default half duplex | Use the interface stop control; enable full duplex only for a measured echo-cancellation setup |
+| Duplex | Launcher requests full duplex | The app downgrades to half duplex when measured echo cancellation is weak. `-HalfDuplex` keeps the microphone ignored during playback. Without the launcher, the app default remains half duplex |
+| Barge-in | Reversible floor while full duplex holds | Sustained speech ducks, then cancels, the reply. Weak echo cancellation drops back to the stop control |
 | Interruption policy | `reversible` | When capture is enabled, duck first; cancel only on sustained speech |
 | Backchannel window | 450 ms | Preserves "mm-hmm" up to the measured acknowledgement range |
 | Floor confirmation | 500 ms | Sustained speech takes the floor; short sounds resume playback |
@@ -175,26 +176,28 @@ that closing other GPU apps or improving cooling is the next step.
 - The 4 GB 3050 is thermally limited. At 83-90 °C the GPU can settle near
   0.6-1.3 GHz; a 2B model generating 12-codebook audio may not keep up with
   real time. First sound can exceed 1.6 s (the saved 20-turn run reached 3.91 s)
-  and mid-reply gaps can appear. A cooling pad, clean fan, or closing other GPU
-  apps is the highest-leverage fix.
+  and mid-reply gaps can appear. While warm or hot the app shortens generation
+  bursts and duplex captures, and it will not start a second full generation
+  on top of playback. A hot GPU ignores new speech during a reply; a critical
+  GPU pauses listening until it cools. The resident llama-server uses
+  `--poll 0` so an idle slot sleeps instead of pinning a core. A cooling pad,
+  clean fan, or closing other GPU apps is the highest-leverage fix.
 - Smart Turn is a separate model download. If it is unavailable, the app falls
   back to the silence endpoint and shows a warning.
-- The shipped default is half-duplex: microphone input is discarded while
-  playback is active and for the echo tail, so spoken barge-in requires the
-  interface stop control. Full duplex is an explicit experiment that is
-  downgraded when measured echo cancellation is weak, and the model does not
-  natively listen and speak at the same time. The reversible floor and EOT
-  sidecar shape the turn-taking when capture is enabled, but they are not a
-  full-duplex guarantee.
+- The one-command launcher requests full duplex. The existing echo gate
+  downgrades that run to half duplex when measured cancellation is weak, and
+  the model does not natively listen and speak at the same time. `-HalfDuplex`
+  keeps the microphone ignored during playback. The reversible floor and EOT
+  sidecar shape turn-taking when capture is enabled; they are not a measured
+  guarantee that barge-in sounds smooth on this laptop.
 - No human MOS or independent speech-quality evaluation yet. The numbers above
   are local measurements, not a product guarantee.
 
 
 ## Current JARVIS voice and Stark simulation
 
-The JARVIS runtime keeps **LFM3 as the only learned model**. Voice input is
-transcribed for tool routing, then the transcript plus a rolling five-turn
-history is sent to LFM3. The launcher sets `LOCALVOICE_JARVIS=1` and
+The JARVIS runtime keeps **LFM3 as the on-device voice**. Voice input is
+transcribed for tool routing. Ordinary replies still go to LFM3. The launcher sets `LOCALVOICE_JARVIS=1` and
 `LOCALVOICE_JARVIS_TOOLS=1`; without the launcher, the LFM voice needs both,
 because `LOCALVOICE_JARVIS=1` alone does not run ASR or tools. In this mode LFM3
 is **text-only**: the transcript is generated locally and both tool answers and
@@ -207,6 +210,28 @@ time, weather, hardware status and remember/recall. This LFM3 build reports
 `the model has no voice conditioning, the speaker file is ignored`, so the
 captured reference cannot pin the `/tts` voice; it uses the model's default TTS
 voice, which differs from the direct-audio realtime voice.
+
+LFM3-Omni is the voice on every local path: it hears the microphone and it
+speaks the reply. In `-Jarvis`, deterministic tools still answer time, weather,
+hardware status, and memory, and LFM3 speaks those answers. A turn that asks
+for web search or a harder answer is sent to the underneath model when
+`LOCALVOICE_UNDERNEATH` is `opencode-go`, `opencode-zen`, or `custom` (custom
+uses `LOCALVOICE_CUSTOM_ENDPOINT`, default
+`http://127.0.0.1:8081/v1/chat/completions`). That model returns text; LFM3
+speaks it. If the underneath model is not configured, or it does not answer,
+LFM3 speaks only a fixed notice and is not prompted to answer that search or
+harder question. It does not pretend
+an underneath API ran. The interface chip reads `Speaks:` and `Thinks:` so the voice and the thinker stay distinct.
+The launcher still clears `LOCALVOICE_AGENT`, so a parent shell cannot replace
+the LFM3 voice with a cloud conversation. Pass `-Underneath opencode-go`,
+`-Underneath opencode-zen`, or `-Underneath custom` to name the thinker, and
+`-HalfDuplex` to skip the full-duplex request.
+
+```powershell
+pwsh -File scripts/start_turnwave.ps1 -Jarvis
+pwsh -File scripts/start_turnwave.ps1 -Jarvis -Underneath custom
+pwsh -File scripts/start_turnwave.ps1 -HalfDuplex
+```
 
 `outputs/loopback/generate_stark_prompts.py` synthesizes Tony's lines with
 Kokoro `am_michael`; `outputs/loopback/run_stark_loopback.py` plays them through

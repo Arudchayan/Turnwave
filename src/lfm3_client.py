@@ -93,6 +93,7 @@ class LFM3Client:
         self._rolling_turns = collections.deque(maxlen=4)
         self._pending_rollover_summary = ''
         self._preserve_rolling_on_first = False
+        self._apply_idle_context = False
         self._pending_user_transcript = ''
         self.request_lock = threading.Lock()
         self._chat = None
@@ -196,13 +197,37 @@ class LFM3Client:
         self._rolling_turns.clear()
         self._pending_rollover_summary = ''
         self._preserve_rolling_on_first = False
+        self._apply_idle_context = False
         self._pending_user_transcript = ''
+
+    def release_idle_slot(self):
+        """Close an idle conversation socket so the single model slot is free.
+
+        llama.cpp keeps the open socket as a processing task with 0 decoded
+        tokens, which blocks a later ``/tts``. A turn that already holds
+        ``request_lock`` is left untouched.
+        """
+        if not self.request_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._chat is None:
+                return False
+            summary = self.rolling_context_summary()
+            if summary:
+                self._pending_rollover_summary = summary
+                self._apply_idle_context = True
+            self._close_chat()
+            return True
+        finally:
+            self.request_lock.release()
 
     def _effective_system_prompt(self, base_prompt=None):
         base = base_prompt if base_prompt is not None else self.instructions
-        if self.rolling_context and self._pending_rollover_summary:
+        if self._pending_rollover_summary and (
+                self.rolling_context or self._apply_idle_context):
             summary = self._pending_rollover_summary
             self._pending_rollover_summary = ''
+            self._apply_idle_context = False
             return f"{base}\n\nPrior conversation context:\n{summary}"
         return base
 
