@@ -35,9 +35,9 @@ This is a research prototype, not a claim of universally reliable conversation.
   cannot make a thermally throttled model generate faster than real time.
 - Speaker echo, quiet speech, room acoustics and device routing affect genuine
   and false interruption detection. Headphones are more predictable.
-- The shipped default is half duplex: microphone input is discarded while
+- With `-HalfDuplex` or automatic fallback, microphone input is discarded while
   playback is active and for the echo tail, so spoken barge-in is unavailable
-  during a reply. Full duplex is an explicit experiment for a measured
+  during a reply. The launcher requests experimental full duplex for a measured
   echo-cancellation setup. During playback, capture decisions are suppressed
   only while `front.update()` is still collecting the minimum ERLE evidence;
   before any playback the microphone remains usable so a voice-only first turn

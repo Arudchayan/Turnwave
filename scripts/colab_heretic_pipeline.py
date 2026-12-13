@@ -203,9 +203,9 @@ def main(argv=None):
     parser.add_argument("--trials", type=int, default=30)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=128)
-    
+
     args = parser.parse_args(argv)
-    
+
     cells = build_colab_cells(
         model_id=args.model_id,
         rank=args.rank,
@@ -213,11 +213,11 @@ def main(argv=None):
         batch_size=args.batch_size,
         max_tokens=args.max_tokens
     )
-    
+
     if args.print_cells:
         for cell in cells:
             print(f"- {cell['title']}")
-            
+
     if args.export_cells:
         args.export_cells.parent.mkdir(parents=True, exist_ok=True)
         args.export_cells.write_text(json.dumps(cells, indent=2), encoding="utf-8")

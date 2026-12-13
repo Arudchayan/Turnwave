@@ -28,7 +28,7 @@ def test_plugins():
     for plugin_name in turnwave.plugins.AVAILABLE_PLUGINS:
         mod = turnwave.plugins.load_plugin(plugin_name)
         assert mod is not None
-    
+
     with pytest.raises(ValueError):
         turnwave.plugins.load_plugin("invalid")
 

@@ -7,11 +7,10 @@ around **LiquidAI LFM3-Omni-2B** and llama.cpp's `/v1/realtime` WebSocket for
 interleaved text and 24 kHz speech. **LFM3 is the default**; the older
 LFM2.5-Audio-1.5B path remains available as a legacy backend.
 
-By default the app is half-duplex: microphone input is discarded while the
-model's speech is playing and for a short echo tail after it stops, so it does
-not normally listen or cancel playback while replying. An experimental
-full-duplex mode can be enabled for spoken barge-in; the app downgrades it when
-measured echo cancellation is weak. It adds interruption handling, Smart Turn
+The Windows launcher starts muted and requests experimental full duplex for
+spoken interruption. Weak echo cancellation triggers a fallback to half duplex.
+Use `-HalfDuplex` to ignore microphone input during playback and the echo tail,
+then use **Interrupt** to stop a reply. Turnwave adds Smart Turn
 endpointing, a reversible floor, and a bounded context window around a
 turn-based audio model. This is a research prototype: thermal throttling,
 speaker echo and response quality remain limitations.
@@ -31,7 +30,9 @@ completion from semantic understanding.
 
 ## Conversation-first quick start
 
-Install the app and the default Smart Turn end-of-turn sidecar first:
+Use Windows, Python 3.12 and WSL2 Ubuntu. Follow [Setup and run](#setup-and-run)
+to install the separate llama.cpp runner and model files. In an activated
+Python environment at the repository root, install the app and Smart Turn:
 
 ```powershell
 python -m pip install -r requirements-eot.txt
@@ -45,9 +46,9 @@ Hugging Face; after that it runs locally.
 pwsh -File scripts/start_turnwave.ps1
 ```
 
-This starts the LFM3-Omni-2B server on `127.0.0.1:8080` if it is not already
-healthy, keeps it hot, and opens the app at <http://127.0.0.1:8000/>. The
-default is the fast direct-audio path with the JARVIS persona, LFM3's own
+This starts the LFM3-Omni-2B server on `127.0.0.1:8090` if it is not already
+healthy, keeps it hot, and opens the app at <http://127.0.0.1:8100/>. Select
+your headset and unmute when ready. The default uses direct audio, LFM3's own
 voice, the reversible floor, Smart Turn with a 1100 ms first-query and commit
 floor and a 2.0 s cap, a 1280-token 4 GB context, `MMOFFLOAD=0` to keep the
 multimodal projector in host memory (an `MMOFFLOAD=0` VRAM run has not been
@@ -101,6 +102,9 @@ flowchart LR
 
 | Work | Finding | Status |
 | --- | --- | --- |
+| Preview pause replay | With 650 ms inserted pauses, Quick cut off 20/20 clips and Balanced 4/20. Balanced delayed the median endpoint by 307.5 ms. | Historical read-speech fixture; see [evaluation](docs/EVALUATION.md) |
+| Initial headset check | One paused utterance failed on Balanced and passed on Patient. Hands-free mode interrupted on an acknowledgment. | One session |
+| Paired XSTest screen | Standard refused 24/32 unsafe prompts and Research 22/32. | One blinded coding agent; no established refusal reduction |
 | Final-block playback race | Forced regression: 0/2,003 → 2,003/2,003 samples played | Fixed and regression-tested |
 | Semantic completion screen | Faster completion gains also released four unfinished prefixes | Rejected |
 | Selective opening capture | Six paired cases produced identical captured bytes | Not adopted |

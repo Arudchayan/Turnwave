@@ -408,4 +408,3 @@ def test_thermal_governor_mixin_direct():
     # 250 + 120 = 370 -> capped at 350
     assert inst._playback_prebuffer_ms(snap=snap_crit) == 350
     assert inst._thermal_max_tokens(100, snap=snap_crit) == 50
-

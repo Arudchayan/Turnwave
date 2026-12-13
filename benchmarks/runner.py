@@ -118,7 +118,7 @@ def resolve_suite_path(name: str) -> Path:
     """Resolve the script path for a given suite name."""
     if name not in SUITES:
         raise KeyError(f"Unknown suite: {name}")
-    
+
     # repo root is parent of benchmarks directory
     repo_root = Path(__file__).resolve().parent.parent
     script_rel_path = SUITES[name]["path"]
@@ -143,7 +143,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if len(argv) < 2:
             print("Error: Missing suite name to run.", file=sys.stderr)
             return 2
-        
+
         suite_name = argv[1]
         extra_args = argv[2:]
 

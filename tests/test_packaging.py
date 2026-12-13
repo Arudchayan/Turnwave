@@ -7,7 +7,7 @@ def test_pyproject_parses():
     assert pyproject_path.exists(), "pyproject.toml not found"
     with open(pyproject_path, "rb") as f:
         data = tomllib.load(f)
-    
+
     project = data.get("project", {})
     assert project.get("name") == "turnwave"
     assert project.get("version") == "0.2.0"

@@ -396,8 +396,7 @@ and zero Balanced-only). Multiple speech starts occurred in 20/20 versus
 to the end of each source recording was 90 ms versus 397.5 ms, respectively;
 the source may itself contain end silence. This is a synthetic pause inserted
 into a small clean read-speech fixture, not a microphone, app-capture, ASR, or
-human-voice benchmark. It does not show a fix for this user's recognition
-errors or establish performance on other silence lengths, accents or rooms.
+human-voice benchmark. Other silence lengths, accents, and rooms remain outside this replay's scope.
 
 The local aggregate and per-clip numerical evidence is kept under ignored
 `outputs/`; no speech or transcripts are saved. With `pandas`, `soundfile`,
@@ -590,7 +589,7 @@ the initial speaker check dropped from 0.596 s to 0.102 s (~83% latency reductio
 These observations represent single controlled speaker-check runs without
 microphone capture, endpointing delays, or room acoustics.
 
-## Adjustable pause between turns
+## Single-voice pause replay
 
 At the time of this replay the interface offered 480, 800 and 1,120 ms silence waits. In one CPU replay
 through the Silero frontend with echo processing disabled and no holdoff, the

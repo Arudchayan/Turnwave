@@ -39,11 +39,11 @@ def resample_linear_f32(samples: np.ndarray, src_rate: int, dst_rate: int) -> np
         return arr
     if src_rate <= 0 or dst_rate <= 0:
         raise ValueError("Sample rates must be positive")
-    
+
     target_len = round(arr.size * dst_rate / src_rate)
     if target_len == 0:
         return np.zeros(0, dtype=np.float32)
-    
+
     positions = np.arange(target_len) * src_rate / dst_rate
     resampled = np.interp(positions, np.arange(arr.size), arr).astype(np.float32)
     return np.clip(resampled, -1.0, 1.0)
@@ -56,14 +56,14 @@ def decode_mono_pcm16_wav(wav_bytes: bytes, *, target_rate: int | None = 16000, 
     """
     if not wav_bytes.startswith(b'RIFF') or wav_bytes[8:12] != b'WAVE':
         raise ValueError("Invalid RIFF/WAVE header")
-    
+
     fmt_found = False
     data_found = False
     nchannels = 0
     rate = 0
     bits_per_sample = 0
     pcm_data = b''
-    
+
     offset = 12
     while offset < len(wav_bytes):
         if offset + 8 > len(wav_bytes):
@@ -72,7 +72,7 @@ def decode_mono_pcm16_wav(wav_bytes: bytes, *, target_rate: int | None = 16000, 
         chunk_size = struct.unpack('<I', wav_bytes[offset+4:offset+8])[0]
         chunk_data_offset = offset + 8
         chunk_end = chunk_data_offset + chunk_size
-        
+
         if chunk_id == b'fmt ':
             fmt_found = True
             if chunk_size < 16:
@@ -86,24 +86,24 @@ def decode_mono_pcm16_wav(wav_bytes: bytes, *, target_rate: int | None = 16000, 
         elif chunk_id == b'data':
             data_found = True
             pcm_data = wav_bytes[chunk_data_offset:chunk_end]
-            
+
         offset = chunk_end + (chunk_end % 2)
-        
+
     if not fmt_found or not data_found:
         raise ValueError("Missing fmt or data chunk in WAV")
-    
+
     if nchannels != 1:
         raise ValueError(f"Expected mono audio (1 channel), got {nchannels}")
     if bits_per_sample != 16:
         raise ValueError(f"Expected 16-bit PCM, got {bits_per_sample} bits per sample")
-    
+
     if target_rate is not None and rate != target_rate:
         if require_exact_rate:
             raise ValueError(f"Sample rate {rate} does not match target rate {target_rate}")
         samples = pcm16_bytes_to_f32(pcm_data)
         resampled = resample_linear_f32(samples, rate, target_rate)
         return f32_to_pcm16_bytes(resampled), target_rate
-    
+
     return pcm_data, rate
 
 

@@ -36,11 +36,8 @@ $voicePort = if ($env:LOCALVOICE_LFM3_PORT) { [int]$env:LOCALVOICE_LFM3_PORT } e
 $env:LOCALVOICE_LFM3_PORT = [string]$voicePort
 $health = "http://127.0.0.1:$voicePort/health"
 
-# The HTTP LFM3 client hardcodes its instructions, so the fast direct-audio
-# path gets the JARVIS persona through the documented realtime-client hook.
 # -Jarvis/-JarvisVoice switch back to HTTP because the deterministic tools/ASR
 # path needs LFM3Client methods (asr_text/tts/chat_text).
-$jarvisPrompt = 'You are JARVIS, Tony Stark''s calm, dry British AI butler. Address Tony as ''sir'' in every reply. Use one or two short sentences. Begin every reply with a brief opening clause of at most six words, then answer. Be precise and understated, never obsequious, and never mention being a language model. Keep continuity with the recent conversation and stop when the answer is complete.'
 $jarvisMode = [bool]($Jarvis -or $JarvisVoice)
 if (-not $PSBoundParameters.ContainsKey('ContextSize')) {
     # 1280 is the 4 GB product default for both paths. 1536 is the validated

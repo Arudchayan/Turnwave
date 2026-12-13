@@ -267,7 +267,7 @@ def format_public_benchmark_markdown(ledger: dict) -> str:
         name = info["name"]
         ds_id = info.get("dataset") or info.get("good_dataset", "pinned")
         res = info.get("empirical_results", {})
-        
+
         # Summary string
         if key == "voicebench_openbookqa":
             result_str = f"Text Acc: {res.get('text_accuracy', 0)*100:.1f}% (4/12), ASR Acc: {res.get('asr_accuracy', 0)*100:.1f}%"

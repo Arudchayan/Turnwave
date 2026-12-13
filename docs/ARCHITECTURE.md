@@ -1,6 +1,6 @@
 # Architecture
 
-Turnwave runs LFM3-Omni-2B behind a loopback application. The default local path consumes audio and generates the assistant audio directly; the JARVIS mode adds transcription-based tool routing, a rolling text history, and optional CPU TTS (Piper/Kokoro) while keeping LFM3 as the only learned model. The shipped default is half-duplex: capture is discarded while playback is active and for the echo tail. Full duplex is an explicit experiment that is downgraded when measured echo cancellation is weak, and the model itself is not natively full-duplex. The application adds capture, interruption, cancellation and recovery.
+Turnwave runs LFM3-Omni-2B behind a loopback application. The local path consumes and generates audio directly. JARVIS adds transcription-based tool routing, a rolling text history and optional CPU TTS. The Windows launcher requests experimental full duplex and falls back to half duplex when echo cancellation is weak. The application handles interruption, cancellation and recovery around a turn-based model.
 
 ```mermaid
 flowchart LR
@@ -27,7 +27,7 @@ and silence endpointing. `app.py` owns the 600 ms pre-roll, 20-second
 capture cap and cancellable request lifecycle. Queue bounds limit stale audio;
 generation fences prevent callbacks from a retired capture entering a new turn.
 
-In the default half-duplex mode, capture blocks are discarded while playback is
+In half-duplex mode, capture blocks are discarded while playback is
 active and for the echo tail; use the interface stop control, or explicitly
 enable full duplex, to interrupt by voice. When capture is enabled, speaking
 during a reply can cancel it and begin a replacement turn. The native runner
@@ -39,7 +39,7 @@ sharing one stateful conversation, including when the app is muted.
 ## Reversible floor (default)
 
 When capture is enabled, the default barge-in path ducks playback and defers
-cancellation until speech is submitted. In the shipped half-duplex mode this
+cancellation until speech is submitted. In half-duplex mode this
 path is inactive during playback because the microphone blocks are discarded.
 `LOCALVOICE_FLOOR_MODE=hard` selects immediate cancellation on a confirmed onset. `LOCALVOICE_FLOOR_MODE=reversible` (the default) separates the
 reversible action from the irreversible one. An onset first **ducks** playback

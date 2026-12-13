@@ -30,7 +30,7 @@ pwsh -File scripts/start_turnwave.ps1
 The launcher starts the LFM3 server on `127.0.0.1:8090` if it is not already
 healthy, keeps it hot, and opens the app at <http://127.0.0.1:8100/>. Windows
 Hyper-V can reserve ports 8000 and 8080. The default is the fast direct-audio
-path with the JARVIS persona, LFM3's own
+path with LFM3's own
 voice, the reversible floor, Smart Turn with a 1100 ms first-query and commit
 floor and a 2.0 s cap, a 1280-token 4 GB context, `MMOFFLOAD=0` for the
 multimodal projector, and an 8-turn context window. `-ContextSize 1536` opts
@@ -50,7 +50,7 @@ settings can be changed by restarting only `src/app.py`.
 | Setting | Value | Why |
 |---|---|---|
 | Backend | `lfm3` | The 2B model; LFM2.5-Audio is legacy |
-| JARVIS | direct-audio persona by default; `-Jarvis` for tools/ASR | The default path keeps LFM3 direct audio; `-Jarvis` adds transcription, rolling history and deterministic tools |
+| JARVIS | `-Jarvis` for tools/ASR | The default path keeps LFM3 direct audio; `-Jarvis` adds transcription, rolling history and deterministic tools |
 | Voice | LFM3's own | `-JarvisVoice` = Piper Alan; the launcher does not select Kokoro (see [README](../README.md#optional-cpu-voices-piper-and-kokoro)) |
 | Duplex | Launcher requests full duplex | The app downgrades to half duplex when measured echo cancellation is weak. `-HalfDuplex` keeps the microphone ignored during playback. Without the launcher, the app default remains half duplex |
 | Barge-in | Reversible floor while full duplex holds | Sustained speech ducks, then cancels, the reply. Weak echo cancellation drops back to the stop control |
@@ -72,7 +72,7 @@ settings can be changed by restarting only `src/app.py`.
 ## Recent code fixes
 
 - The default backend is LFM3, not LFM2.5. The one-command launcher defaults to
-  direct audio with the JARVIS persona and sets `LOCALVOICE_BACKEND=lfm3`,
+  direct audio and sets `LOCALVOICE_BACKEND=lfm3`,
   `LOCALVOICE_TEMP=0`, the reversible floor, Smart Turn and the 8-turn context
   guard. `-Jarvis` switches to the tool/ASR runtime with `LOCALVOICE_JARVIS=1`
   and `LOCALVOICE_JARVIS_TOOLS=1`.
