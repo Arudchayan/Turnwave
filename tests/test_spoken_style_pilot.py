@@ -189,7 +189,8 @@ def test_server_provenance(tmp_path, monkeypatch, mismatch, temperature):
         assert pilot.server_provenance(pilot.DEFAULT_URL, model, projector)["served_id"] == model.name
 
 
-def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch):
+@pytest.mark.parametrize("has_audio", [True, False])
+def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch, has_audio):
     import realtime_client
 
     out, args, _ = fake_run
@@ -199,13 +200,16 @@ def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch):
         def __init__(self):
             self.closed = False
             self.sent = []
-            self.events = iter([
+            events = [
                 {"type": "session.created"},
                 {"type": "session.updated"},
                 {"type": "response.output_text.delta", "delta": "<think>hidden</think>Visible."},
-                {"type": "response.output_audio.delta", "delta": "AAAAAA=="},
-                {"type": "response.done", "response": {"status": "incomplete"}},
-            ])
+            ]
+            if has_audio:
+                events.append({"type": "response.output_audio.delta", "delta": "AAAAAA=="})
+            events.append({"type": "response.done",
+                           "response": {"status": "incomplete" if has_audio else "completed"}})
+            self.events = iter(events)
 
         def settimeout(self, timeout):
             pass
@@ -229,6 +233,22 @@ def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch):
     monkeypatch.setenv("LOCALVOICE_MAX_OUTPUT_TOKENS", "123")
     monkeypatch.setattr(realtime_client.websocket, "create_connection", connect)
     monkeypatch.setattr(pilot, "realtime_request", realtime_request)
+    if not has_audio:
+        with pytest.raises(SystemExit) as exc:
+            pilot.main(args + ["--smoke"])
+        assert exc.value.code == 1
+        run = read_json(out / "run.json")
+        assert run["status"] == "partial"
+        assert len(sockets) == len(run["rows"]) == 1
+        assert sockets[0].closed
+        row = run["rows"][0]
+        assert row["reply"] == "Visible."
+        assert row["audio_s"] is None
+        assert row["reply_tokens"] is None
+        assert "no audio" in row["error"]
+        assert not (out / "blind.json").exists()
+        assert not (out / "arm_key.json").exists()
+        return
     assert pilot.main(args + ["--smoke"]) == 0
     run = read_json(out / "run.json")
     assert run["mode"] == "smoke"

@@ -1,6 +1,6 @@
 # Experiment ledger
 
-## Spoken reply pilot — planned
+## Spoken reply pilot — stopped at smoke check (2026-12-14)
 
 Compare stock and spoken-style instructions on the same 40 held-out cases
 using identical Q4_K_M weights. The primary endpoint is the reduction in
@@ -10,9 +10,17 @@ in generation failures, no loss of stock-pass detail or brevity-trap cases,
 and no drop in mean spoken readability. Adequacy gains must cover losses.
 Recorded audio duration is a separate endpoint, not a latency claim.
 
-[Protocol and pinned assets](benchmarks/SPOKEN_STYLE_PILOT.md). No model
-results are available. This prompt-only comparison is separate from the
-Phase 1–4 weight-editing studies.
+[Protocol and pinned assets](benchmarks/SPOKEN_STYLE_PILOT.md). On one Colab
+Standard Tesla T4, all four smoke requests returned text and **three returned
+decoded audio**. The spoken-style follow-up returned text with no decoded
+audio, so the predeclared smoke check stopped the job. The full comparison
+did not start; the smoke establishes no prompt advantage or audio quality
+result. The runtime used `llama.cpp` b12032 (CUDA 12.8), pinned Q4_K_M
+artifacts and commit `732541b`. The
+[notebook](benchmarks/notebooks/2026-12-14_spoken_style_pilot.ipynb) records
+the executed kernel inputs and output excerpts. The full smoke records and
+their verified hashes are in the local study directory
+`outputs/maintenance/spoken-style-pilot/2026-12-14/`.
 
 ## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
 

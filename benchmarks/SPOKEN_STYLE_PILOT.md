@@ -52,9 +52,10 @@ and timing hidden during grading.
   written formatting; `0` is difficult to follow aloud or visibly truncated.
   Necessary detail does not lower the score. This is a text rubric, not a
   judgment of voice naturalness.
-- **Generation failure:** Keep errors, empty replies, and cap hits in the
-  run record. Do not silently drop them. Report cap hits separately and
-  review any capped reply for completeness.
+- **Generation failure:** A transport error, empty visible reply, or missing
+  decoded audio fails the request. Keep the available reply and diagnostics
+  in the run record. Report cap hits separately and review any capped reply
+  for completeness.
 
 Have a human review every pair where the adequacy verdict differs if an
 automated grader is used. Record whose verdict is used. Report paired gains
@@ -128,6 +129,13 @@ Check that all four smoke replies contain decoded audio before starting the
 full run. Use the same model, server and dataset for both commands. The
 holdout's SHA-256 is
 `2a95e179e90874c743590dd58b6d097bece09f8a94b0424d7835fc933267e2d4`.
+
+The December 14 smoke found that one reply had text but no audio. In b12032,
+[`server-realtime.cpp`](https://github.com/ggml-org/llama.cpp/blob/b12032/tools/server/server-realtime.cpp#L768-L813)
+emits audio events only when audio samples exist and can still mark the
+response completed. The runner now requires audio. This explains how the
+previous runner accepted the reply, but does not establish why no audio
+was generated.
 
 Dry-run the harness without an accelerator. After approval, transfer a small
 SHA-256 test file from the runtime via Colab's browser download before fetching

@@ -134,7 +134,7 @@ def realtime_request(url, instructions, text):
     turn = Turn()
     started = time.perf_counter()
     try:
-        client.chat_text(text, turn, first=True, max_tokens=MAX_TOKENS, require_audio=False)
+        client.chat_text(text, turn, first=True, max_tokens=MAX_TOKENS)
         elapsed = time.perf_counter() - started
     finally:
         client.close()
