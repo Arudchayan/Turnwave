@@ -162,13 +162,9 @@ the blinded grading interface. These checks do not exercise Colab runtime
 deletion or model generation. The small-file transfer was verified separately
 in both December 14 smoke sessions.
 
-The next live check, if approved, should repeat a small set of **separate
-diagnostic prompts**, including text followed by audio and a follow-up with
-prior context. Alternate arm order and record audio event counts, completion
-status, and any decoder usage the server reports. Budget for cold start
-separately. If a text-only completion recurs, preserve the event trace and
-stop rather than retrying it out of the results. Keep the 40 scored cases
-reserved and obtain separate approval before running the full comparison.
+The December 15 [diagnostic](notebooks/2026-12-15_spoken_style_audio_diagnostic.ipynb)
+used two separate prompts and returned decoded audio on all 12 requests.
+It did not reproduce the missing-audio reply or exercise the holdout.
 
 ### Diagnostic session preflight
 
@@ -207,22 +203,45 @@ Verify the ZIP and member digests locally and write `study.json` under
 under `benchmarks/notebooks/`. Close the owned Colab session after download
 and verify the dedicated runtime is released. Never close another session.
 
-Dry-run the harness without an accelerator. After approval, transfer a small
-SHA-256 test file from the runtime via Colab's browser download before fetching
-the large assets. Stop if that round trip fails. Download the executed notebook
-and a ZIP containing `run.json`, `blind.json`, `arm_key.json`, and, if available,
-the smoke run record and server log. Expect under 2 MB for the notebook and
-bundle together (no WAVs or weight files). Save the executed notebook as
-`benchmarks/notebooks/YYYY-MM-DD_spoken_style_pilot.ipynb` and the ZIP under
-`outputs/maintenance/spoken-style-pilot/`. Unblind and score locally, saving
-grades and the summary beside the capture. Verify sizes and hashes on local
-disk and record them in the study JSON before disconnecting.
+### Full comparison preflight
 
-Stop on a digest or server-identity mismatch, startup failure, or failed
-four-request smoke (one quick pair and one follow-up pair). Abort the full
-run on the runner's failure condition or 45-minute session budget and retrieve
-the partial evidence. The earlier laptop capture took 1,427 seconds for 20
-requests under CPU contention and is not a T4 estimate. Allow 5–10 minutes
-for setup and smoke and budget another 15–35 minutes for 80 requests; actual
-runtime is uncertain until the smoke. No paid upgrade or second session is
-part of this job.
+Request separate approval for **one Standard Colab T4, up to 45 minutes
+from allocation**, with the last five minutes reserved for packaging,
+transfer and release. Use the existing account allocation; no paid upgrade
+or second session. Allow 5–10 minutes for setup and smoke, with an initial
+estimate of roughly 16 minutes for the full comparison (80 × 144 s / 12).
+The diagnostic used two short prompts, so this estimate is for planning
+only; longer holdout replies can take more time.
+
+Use clean source commit `1906a464346b05f6fc1630c03a6022a2ec723ac5`
+with the pins, launcher and two runner commands above. No generation seed
+is supplied; record the server-reported seed and use seed 42 for blinding
+and the paired bootstrap. Run one four-request readiness smoke, then 80
+scored requests (all 40 frozen cases, once per arm). Smoke responses do not
+enter scoring. The full runner checkpoints after each completed request.
+
+Check a small transfer probe (under 100 bytes) through the hosted Colab
+file endpoint before fetching large assets. Stop on probe, digest or
+server-identity mismatch, startup failure, any failed smoke request,
+tokenization failure, three consecutive full-run request failures, or the
+40-minute execution deadline. Preserve partial evidence; do not restart
+the comparison in the same session. A completed run can include isolated
+request failures, which remain in its score.
+
+Collect `status.json`, the transfer probe, the executed notebook, the server
+and job logs, and available `run.json`, `blind.json`, and `arm_key.json`
+files from both runs in `turnwave-full-pilot-bundle.zip` (expected under
+2 MB total, no WAVs or weights). Verify the archive and member hashes
+locally under `outputs/maintenance/spoken-style-pilot/<run-date>-full/`;
+record sizes and hashes in `study.json` before releasing the dedicated
+runtime. Archive the executed notebook as
+`benchmarks/notebooks/YYYY-MM-DD_spoken_style_full_pilot.ipynb`.
+
+Grade locally from the full run's `blind.json` before opening the arm key.
+Save `grades.json` and `summary.json` beside the evidence. If the pilot
+passes the decision criteria, run the local voice check before changing
+the default or deciding whether fine-tuning is useful.
+
+The December 15 comparison missed the token threshold. The
+[voice reliability plan](VOICE_RELIABILITY_PLAN.md) proposes the next
+diagnostic on fresh cases while keeping the stock prompt.
