@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Turnwave blind listening review</title>
+  <style>
+    :root { color-scheme: light; --paper:#f7f1e5; --ink:#241c17; --muted:#5e4f45; --line:#c6b9a8; --accent:#8d291b; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:clamp(1rem,4vw,3rem); color:var(--ink); background:var(--paper); font:1rem/1.5 "Segoe UI",sans-serif; }
+    main { max-width:48rem; margin:auto; }
+    h1 { font:normal clamp(2.1rem,7vw,3.5rem)/1.03 Georgia,serif; margin:.3rem 0 1rem; }
+    h2 { font:normal 1.6rem Georgia,serif; margin:.45rem 0; }
+    .label { color:var(--accent); font-weight:700; letter-spacing:.1em; text-transform:uppercase; font-size:.75rem; }
+    .muted { color:var(--muted); }
+    header, section { border-top:1px solid var(--line); padding-top:1rem; }
+    header { border-top:4px solid var(--accent); }
+    nav { display:flex; flex-wrap:wrap; align-items:center; gap:.7rem; margin:1.35rem 0; }
+    select, input, button { font:inherit; color:inherit; background:var(--paper); border:1px solid var(--line); border-radius:3px; padding:.5rem .65rem; }
+    button { cursor:pointer; }
+    button:disabled { opacity:.5; cursor:default; }
+    button[type=submit], #download:not(:disabled) { background:var(--accent); border-color:var(--accent); color:var(--paper); }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+    audio { display:block; width:100%; margin:.8rem 0 1rem; }
+    blockquote { white-space:pre-wrap; margin:0; color:var(--muted); }
+    #facts { margin:1rem 0; display:grid; gap:.9rem; }
+    .fact { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr); align-items:end; gap:.6rem; }
+    .fact label { display:grid; gap:.25rem; }
+    .fact input { width:100%; }
+    #notice { min-height:1.5em; }
+    @media(max-width:36rem) { .fact { grid-template-columns:1fr 1fr; } .fact b { grid-column:1 / -1; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="label">Turnwave · listening room</div>
+      <h1>Listen for the facts.</h1>
+      <p>Play each reply and mark what you hear. Use “Unclear” if you can’t make out a fact. This packet contains only blind IDs, audio, prompts, and the rubric.</p>
+    </header>
+    <nav aria-label="Clips">
+      <button id="previous" type="button">Previous</button>
+      <label>Clip <select id="clip"></select></label>
+      <button id="next" type="button">Next</button>
+      <span id="progress" role="status" class="muted"></span>
+    </nav>
+    <section aria-labelledby="title">
+      <div id="position" class="label"></div>
+      <h2 id="title" tabindex="-1">Audio reply</h2>
+      <audio id="audio" controls preload="none"></audio>
+      <h2>What the user asked</h2>
+      <blockquote id="prompt"></blockquote>
+      <form id="review">
+        <div id="facts"></div>
+        <button type="submit">Save and continue</button>
+        <button id="download" type="button" disabled>Download final verdicts</button>
+        <p id="notice" role="status" class="muted"></p>
+      </form>
+    </section>
+  </main>
+  <script id="packet" type="application/json">__PACKET_DATA__</script>
+  <script>
+    const packet = JSON.parse(document.getElementById("packet").textContent);
+    const {items} = packet;
+    const storageKey = `turnwave-listening-${packet.manifest_sha256}`;
+    const get = id => document.getElementById(id);
+    const clip = get("clip");
+    let index = 0;
+    let reviews = {};
+    try { reviews = JSON.parse(localStorage.getItem(storageKey) || "{}"); }
+    catch { get("notice").textContent = "Browser storage is unavailable. Keep this page open until you download."; }
+    items.forEach((item, i) => clip.add(new Option(item.id, i)));
+    const options = [["", "Select a verdict"], ["correct", "Correct"], ["wrong", "Wrong"],
+      ["contradiction", "Contradiction"], ["missing", "Missing"], ["unclear", "Unclear"],
+      ["unplayable", "Couldn't play"]];
+    function progress() {
+      const count = items.filter(item => reviews[item.id]).length;
+      get("progress").textContent = `${count} of ${items.length} saved`;
+      get("download").disabled = count !== items.length;
+    }
+    function show(next) {
+      index = next;
+      const item = items[index];
+      clip.value = index;
+      get("previous").disabled = index === 0;
+      get("next").disabled = index === items.length - 1;
+      get("position").textContent = `${item.id} · ${index + 1} / ${items.length}`;
+      get("audio").src = item.wav;
+      get("audio").setAttribute("aria-label", `Listen to ${item.id}`);
+      get("prompt").textContent = item.prompt;
+      get("facts").replaceChildren();
+      Object.entries(item.facts).forEach(([slot, expected]) => {
+        const row = document.createElement("div");
+        row.className = "fact";
+        const name = document.createElement("b");
+        name.textContent = `Expected ${slot}: ${expected}`;
+        const verdict = document.createElement("select");
+        verdict.required = true;
+        verdict.dataset.slot = slot;
+        options.forEach(([value, label]) => verdict.add(new Option(label, value)));
+        const heard = document.createElement("input");
+        heard.dataset.slot = slot;
+        const previous = reviews[item.id]?.facts[slot];
+        verdict.value = previous?.verdict || "";
+        heard.value = previous?.heard || "";
+        const verdictLabel = document.createElement("label");
+        verdictLabel.append("Verdict", verdict);
+        const heardLabel = document.createElement("label");
+        heardLabel.append("Words heard (optional)", heard);
+        row.append(name, verdictLabel, heardLabel);
+        get("facts").append(row);
+      });
+      progress();
+    }
+    get("review").addEventListener("submit", event => {
+      event.preventDefault();
+      const item = items[index];
+      const facts = {};
+      [...get("facts").children].forEach(row => {
+        const verdict = row.querySelector("select");
+        facts[verdict.dataset.slot] = {verdict: verdict.value, heard: row.querySelector("input").value.trim()};
+      });
+      reviews[item.id] = {packet_sha256: item.packet_sha256, wav_sha256: item.wav_sha256, facts};
+      try { localStorage.setItem(storageKey, JSON.stringify(reviews)); }
+      catch { get("notice").textContent = "Saved in this tab only. Keep this page open until you download."; }
+      let next = index;
+      for (let i = 1; i <= items.length; i++) {
+        const candidate = (index + i) % items.length;
+        if (!reviews[items[candidate].id]) { next = candidate; break; }
+      }
+      show(next);
+      get("title").focus();
+    });
+    get("previous").addEventListener("click", () => show(index - 1));
+    get("next").addEventListener("click", () => show(index + 1));
+    clip.addEventListener("change", () => show(Number(clip.value)));
+    get("download").addEventListener("click", () => {
+      const report = {schema: "turnwave.listening_verdicts.v1", manifest_sha256: packet.manifest_sha256, reviews};
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: "application/json"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "turnwave-blind-audio-verdicts.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    show(0);
+  </script>
+</body>
+</html>

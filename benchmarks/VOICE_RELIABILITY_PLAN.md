@@ -464,6 +464,18 @@ python -m benchmarks.voice_reliability_review `
 Open only the packet for your review type. The separate key contains
 route identities and must stay unopened until verdicts are frozen.
 
+For audio-only review, make a standalone listening page. It verifies the
+original manifest and copies only the blind audio and its rubric to a new
+private directory:
+
+```powershell
+python -m benchmarks.voice_reliability_listen `
+  --packet "$root/experiment-a-review" --out "$root/experiment-a-listening"
+```
+
+Open `index.html`, save each clip's judgments, and download the final
+verdicts after the last clip. Keep the downloaded file private.
+
 If automated transcription is added, run it **after** stopping inference
 and on CPU. The repository's documented
 [`faster-whisper-small` int8 path](../docs/EVALUATION.md#voice-recognition-investigation)
