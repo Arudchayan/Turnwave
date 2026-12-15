@@ -45,6 +45,14 @@ SYSTEM_PROMPTS = {
     "stock": f"{MODE_INSTRUCTION} {STOCK_STYLE}",
     "spoken": f"{MODE_INSTRUCTION} {SPOKEN_STYLE}",
 }
+DIAGNOSTIC_CASES = (
+    {"id": "diag-quick", "category": "quick", "context": [],
+     "prompt": "Say the total aloud: four blue beads plus three green beads."},
+    {"id": "diag-follow-up", "category": "follow_up", "context": [
+        {"role": "user", "content": "The craft table opens at two in Room C."},
+        {"role": "assistant", "content": "Two o'clock, Room C."},
+    ], "prompt": "Repeat the room and time aloud."},
+)
 
 
 def _nonblank(value):
@@ -126,9 +134,36 @@ def realtime_request(url, instructions, text):
     from client import Turn, strip_think_tags
     from realtime_client import RealtimeClient
 
+    events = Counter()
+    completion = {}
+
+    class TracedSocket:
+        def __init__(self, socket):
+            self.socket = socket
+
+        def __getattr__(self, name):
+            return getattr(self.socket, name)
+
+        def recv(self):
+            raw = self.socket.recv()
+            try:
+                event = json.loads(raw)
+                kind = event.get("type")
+                if isinstance(kind, str):
+                    events[kind] += 1
+                if kind == "response.done":
+                    response = event.get("response") or {}
+                    completion.update(status=response.get("status"), usage=response.get("usage"))
+            except (AttributeError, TypeError, ValueError):
+                pass  # The client still validates and handles the original message.
+            return raw
+
     class PilotClient(RealtimeClient):
         def _effective_system_prompt(self, base_prompt=None, rollover_summary=""):
             return instructions
+
+        def _stream(self, ws, turn, on_audio=None):
+            return super()._stream(TracedSocket(ws), turn, on_audio)
 
     ws_url = "ws://" + url.removeprefix("http://") + "/v1/realtime"
     client = PilotClient(url=ws_url, max_output_tokens=MAX_TOKENS, rolling_context=False)
@@ -145,6 +180,9 @@ def realtime_request(url, instructions, text):
         "reply": reply,
         "elapsed_s": elapsed,
         "audio_s": turn.audio_samples / client.sample_rate if turn.audio_samples else None,
+        "audio_samples": turn.audio_samples,
+        "events": dict(events),
+        "completion": completion,
         "truncated": turn.truncated,
         "error": turn.error or (None if reply.strip() else "Empty visible reply"),
     }
@@ -210,13 +248,14 @@ def run_pilot(args, order, plan):
                     raise ValueError(f"{case['id']}/{arm}: {row['error']}") from exc
             _write_json(run_path, report)
             streak = streak + 1 if row["error"] else 0
-            if row["error"] and (args.smoke or streak >= 3):
+            if row["error"] and (plan["mode"] != "full" or streak >= 3):
                 raise ValueError(f"Stopping after {case['id']}/{arm}: {row['error']}")
         report["status"] = "complete"
         _write_json(run_path, report)
-        blind, key = blind_outputs(order, rows)
-        _write_json(blind_path, blind)
-        _write_json(key_path, key)
+        if plan["mode"] != "diagnostic":
+            blind, key = blind_outputs(order, rows)
+            _write_json(blind_path, blind)
+            _write_json(key_path, key)
     except BaseException as exc:
         blind_path.unlink(missing_ok=True)
         key_path.unlink(missing_ok=True)
@@ -233,20 +272,29 @@ def main(argv=None):
     parser.add_argument("--model-path", type=Path)
     parser.add_argument("--projector-path", type=Path)
     parser.add_argument("--dry-run", action="store_true", help="print the plan without running it")
-    parser.add_argument("--smoke", action="store_true", help="check two pairs; not a pilot result")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--smoke", action="store_true", help="check two holdout pairs")
+    modes.add_argument("--diagnostic", action="store_true", help="repeat two separate prompts three times")
     args = parser.parse_args(argv)
     args.url = args.url.rstrip("/")
     if not args.dry_run and not all((args.out_dir, args.model_path, args.projector_path)):
         parser.error("--out-dir, --model-path and --projector-path are required for a live run")
     try:
-        dataset_bytes = args.dataset.read_bytes()
-        cases = validate_dataset(json.loads(dataset_bytes))
-        order = request_order(cases, args.smoke)
+        if args.diagnostic:
+            dataset_bytes = json.dumps(DIAGNOSTIC_CASES, sort_keys=True).encode("utf-8")
+            order = request_order(DIAGNOSTIC_CASES * 3, False)
+            # Swap which prompt goes first in the middle repetition so each
+            # prompt sees both arm orders.
+            order[4:8] = request_order(DIAGNOSTIC_CASES[::-1], False)
+        else:
+            dataset_bytes = args.dataset.read_bytes()
+            cases = validate_dataset(json.loads(dataset_bytes))
+            order = request_order(cases, args.smoke)
         plan = {
             "schema": "turnwave.spoken_style_pilot_run.v1",
-            "mode": "smoke" if args.smoke else "full",
+            "mode": "diagnostic" if args.diagnostic else ("smoke" if args.smoke else "full"),
             "url": args.url,
-            "dataset": str(args.dataset),
+            "dataset": "embedded diagnostic prompts" if args.diagnostic else str(args.dataset),
             "dataset_sha256": hashlib.sha256(dataset_bytes).hexdigest(),
             "model_path": str(args.model_path) if args.model_path else None,
             "projector_path": str(args.projector_path) if args.projector_path else None,

@@ -170,6 +170,43 @@ separately. If a text-only completion recurs, preserve the event trace and
 stop rather than retrying it out of the results. Keep the 40 scored cases
 reserved and obtain separate approval before running the full comparison.
 
+### Diagnostic session preflight
+
+One Standard T4 for at most 15 minutes from allocation, including setup,
+transfer, and release. Budget roughly 8–12 minutes based on the prior setup
+and four-request timings; abort early enough to reserve the final two minutes
+for packaging, transfer and cleanup. No purchase or upgrade. Use the pinned
+runner, model revision, hashes and Python packages listed above. Run the
+same launcher at port 8091; verify the small transfer probe before downloading
+the assets. After the server is healthy, run only:
+
+```bash
+python scripts/spoken_style_pilot.py --diagnostic --url http://127.0.0.1:8091 \
+  --model-path "$MODEL_DIR/LFM3-Omni-2B-Q4_K_M.gguf" \
+  --projector-path "$MODEL_DIR/mmproj-LFM3-Omni-2B-Q4_K_M.gguf" \
+  --out-dir /content/spoken-style-diagnostic
+```
+
+This runs three repetitions of two embedded cases with both prompt arms
+(12 requests maximum); it never reads the 40-case holdout. The embedded
+fixture SHA-256 is
+`da96917979fbebbc69cec48eefc545664cb210ec7c4fb0fdc96968becaa72531`.
+`temp=0`; no explicit generation seed is applied in this diagnostic, and
+the server-reported seed is recorded. The job characterizes repeatability
+under those settings; it does not claim determinism. Stop on the first
+missing-audio reply, transport or setup failure, or process deadline.
+
+Run the command under `run_with_owned_server` using the remaining job time,
+with the Colab process owning the launcher and its log. Transfer the small
+probe (under 100 bytes) and `spoken-style-diagnostic.zip` (expected under
+2 MB) over the same hosted runtime HTTP file endpoints used for both smoke
+tests. The ZIP should contain `status.json`, available `run.json`,
+`turnwave-server.log`, and the executed diagnostic notebook with outputs.
+Verify the ZIP and member digests locally and write `study.json` under
+`outputs/maintenance/spoken-style-diagnostic/`. Archive the executed notebook
+under `benchmarks/notebooks/`. Close the owned Colab session after download
+and verify the dedicated runtime is released. Never close another session.
+
 Dry-run the harness without an accelerator. After approval, transfer a small
 SHA-256 test file from the runtime via Colab's browser download before fetching
 the large assets. Stop if that round trip fails. Download the executed notebook

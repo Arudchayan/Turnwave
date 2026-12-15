@@ -31,6 +31,14 @@ did not run. See the [retry notebook](benchmarks/notebooks/2026-12-14_spoken_sty
 and the hash-verified local study under
 `outputs/maintenance/spoken-style-pilot/2026-12-14-retry/`.
 
+**Audio repeatability diagnostic — planned.** Run up to 12 requests on
+two distinct diagnostic cases, three repeats per arm, with a dedicated
+Standard T4. Record text and audio event counts, decoded sample counts
+and completion metadata. Stop on the first failed request and preserve
+the trace. A clean run shows the tested requests produced audio; it
+does not establish a failure rate, prompt superiority or laptop speed.
+See the [diagnostic preflight](benchmarks/SPOKEN_STYLE_PILOT.md#diagnostic-session-preflight).
+
 ## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
 
 Read-only local CPU scan of the unmodified HF checkpoint and separate codec.

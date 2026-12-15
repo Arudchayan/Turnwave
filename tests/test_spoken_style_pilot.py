@@ -47,6 +47,17 @@ def test_invalid_dataset(field, value, message):
         pilot.validate_dataset(data)
 
 
+def test_diagnostic_is_separate_and_counterbalanced(tmp_path, capsys):
+    assert pilot.main(["--diagnostic", "--dry-run", "--dataset", str(tmp_path / "absent")]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["mode"] == "diagnostic"
+    assert plan["request_count"] == 12
+    for case_id in ("diag-quick", "diag-follow-up"):
+        arms = [r["arm"] for r in plan["request_order"] if r["case_id"] == case_id]
+        assert len(arms) == 6
+        assert set(arms[::2]) == {"stock", "spoken"}
+
+
 @pytest.fixture
 def fake_run(tmp_path, monkeypatch):
     out = tmp_path / "pilot"
@@ -103,6 +114,27 @@ def test_full_checkpoint_and_blind_artifacts(fake_run):
         pilot.main(args)
     assert exc.value.code == 1
     assert read_json(out / "run.json") == run
+
+
+def test_diagnostic_stops_without_grading_bundle(fake_run, monkeypatch):
+    out, args, calls = fake_run
+    request = pilot.realtime_request
+
+    def intermittent(*argv):
+        row = request(*argv)
+        if len(calls) == 2:
+            row.update(error="No audio", audio_s=None)
+        return row
+
+    monkeypatch.setattr(pilot, "realtime_request", intermittent)
+    with pytest.raises(SystemExit) as exc:
+        pilot.main(args + ["--diagnostic"])
+    assert exc.value.code == 1
+    run = read_json(out / "run.json")
+    assert run["mode"] == "diagnostic"
+    assert run["status"] == "partial"
+    assert len(run["rows"]) == 2
+    assert not (out / "blind.json").exists()
 
 
 def test_blinded_grades_round_trip_from_runner_to_scorer(fake_run, monkeypatch, tmp_path):
@@ -242,8 +274,10 @@ def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch, has_audio)
             ]
             if has_audio:
                 events.append({"type": "response.output_audio.delta", "delta": "AAAAAA=="})
-            events.append({"type": "response.done",
-                           "response": {"status": "incomplete" if has_audio else "completed"}})
+            events.append({"type": "response.done", "response": {
+                "status": "incomplete" if has_audio else "completed",
+                "usage": {"output_tokens": 7},
+            }})
             self.events = iter(events)
 
         def settimeout(self, timeout):
@@ -279,6 +313,9 @@ def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch, has_audio)
         row = run["rows"][0]
         assert row["reply"] == "Visible."
         assert row["audio_s"] is None
+        assert row["audio_samples"] == 0
+        assert row["events"].get("response.output_audio.delta", 0) == 0
+        assert row["completion"] == {"status": "completed", "usage": {"output_tokens": 7}}
         assert row["reply_tokens"] is None
         assert "no audio" in row["error"]
         assert not (out / "blind.json").exists()
@@ -298,6 +335,7 @@ def test_smoke_uses_fresh_realtime_connections(fake_run, monkeypatch, has_audio)
         assert row["reply"] == "Visible."
         assert row["truncated"] is True
         assert row["audio_s"] == pytest.approx(2 / 24000)
+        assert row["events"]["response.output_audio.delta"] == 1
         assert row["elapsed_s"] >= 0
 
 
