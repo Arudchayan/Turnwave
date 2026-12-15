@@ -100,6 +100,28 @@ at 7.98 GiB during its first request. The cached ext4 files matched the pins,
 but the ext4 run was blocked at 10.74 GiB before launch. The current evidence
 does not support lowering the guard. See the [executed verification](notebooks/2026-12-15_voicebench_commit_guard.ipynb).
 
+### Storage feasibility using the lookup pilot
+
+After the VoiceBench preflights, try the shorter three-case lookup pilot from
+the existing, hash-verified Ubuntu ext4 cache. Repeat the same pilot from the
+Windows mount if the post-probe guard permits, serially. Keep the runner,
+weights, inputs, prompt, context, and 12 GiB start / 8 GiB stop thresholds
+fixed. Compare `/health` startup, peak added Windows commit, completed cases,
+and per-case time to first captured PCM. Preserve blocked or interrupted
+attempts. The filesystem cache state and background memory use are not
+controlled. The working hypothesis is at least
+15% faster startup without higher commit or fewer completed cases, but a
+single pair cannot establish a product-default change or an audible latency
+gain. Do not change model placement, cache, or microbatch in these probes.
+
+Two later runs from each filesystem completed the pilot. Ext4 server
+readiness was 8–12 s; the Windows mount took 38–65 s. First captured audio
+after a replayed correction stayed in the same range. Filesystem cache
+state and background load differed, so loading from Ubuntu storage is an
+[opt-in path](../docs/CONFIGURATION.md#load-standard-model-files-from-ubuntu-storage).
+The [recorded runs](notebooks/2026-12-15_local_efficiency.ipynb) also measure
+the lighter Windows supervisor separately from inference.
+
 ## First controlled comparisons
 
 - **Launch/storage:** compare the repository model files on the Windows

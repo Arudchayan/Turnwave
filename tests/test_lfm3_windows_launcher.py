@@ -1,5 +1,6 @@
 """Check the Windows launcher's artifact selection without starting a server."""
 
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ def test_start_launcher_derives_paths_and_pins_the_4gb_config():
     assert "$env:LOCALVOICE_LLAMA_POLL = '0'" in text
     assert "$env:LOCALVOICE_CONTEXT_SIZE = [string]$ContextSize" in text
     assert "'LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD'" in text
+    assert "'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_MODEL_DIR'" in text
 
 
 def test_start_launcher_keeps_jarvis_tools_opt_in_and_piper_explicit():
@@ -59,6 +61,35 @@ def test_start_launcher_has_valid_powershell_syntax(powershell):
     result = subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', command],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+def test_start_launcher_reuses_the_explicit_ubuntu_artifact_pair(powershell, tmp_path, monkeypatch):
+    script = tmp_path / "scripts" / START_SCRIPT.name
+    script.parent.mkdir()
+    shutil.copyfile(START_SCRIPT, script)
+    capture = tmp_path / "verification.json"
+    cache = "/opt/turnwave model-cache/omni"
+    monkeypatch.setenv("LOCALVOICE_LFM3_MODEL_DIR", cache + "/")
+    monkeypatch.setenv("TURNWAVE_VERIFY_CAPTURE", str(capture))
+    path = str(script).replace("'", "''")
+    command = f"""
+function Invoke-WebRequest {{ [pscustomobject]@{{StatusCode=200}} }}
+function nvidia-smi {{}}
+function python {{
+    if ($args[1] -eq 'benchmarks.live_server') {{
+        ConvertTo-Json -InputObject $args[3..4] | Set-Content $env:TURNWAVE_VERIFY_CAPTURE
+    }}
+    $global:LASTEXITCODE = 0
+}}
+& '{path}' -NoServer
+"""
+    result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=15, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(capture.read_text(encoding="utf-8-sig")) == [
+        f"{cache}/LFM3-Omni-2B-Q4_K_M.gguf",
+        f"{cache}/mmproj-LFM3-Omni-2B-Q4_K_M.gguf",
+    ]
 
 
 def test_custom_research_model_requires_explicit_projector(powershell, tmp_path):

@@ -103,10 +103,9 @@ $env:LOCALVOICE_CONTEXT_SIZE = [string]$ContextSize
 # Without MMOFFLOAD=0 the model plus projector can exceed the 4 GB card.
 $env:MMOFFLOAD = '0'
 # WSL does not inherit arbitrary Windows environment variables. Share the
-# context size and projector-offload switch so -ContextSize and the measured
-# 4 GB profile reach the server.
+# context size, projector placement, and optional Ubuntu model directory.
 $wslEnv = @($env:WSLENV -split ':' | Where-Object { $_ })
-foreach ($name in @('LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD', 'LOCALVOICE_LFM3_PORT', 'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_RESEARCH_MODEL', 'LOCALVOICE_LFM3_RESEARCH_PROJECTOR', 'LOCALVOICE_LLAMA_POLL')) {
+foreach ($name in @('LOCALVOICE_CONTEXT_SIZE', 'MMOFFLOAD', 'LOCALVOICE_LFM3_PORT', 'LOCALVOICE_LFM3_VARIANT', 'LOCALVOICE_LFM3_MODEL_DIR', 'LOCALVOICE_LFM3_RESEARCH_MODEL', 'LOCALVOICE_LFM3_RESEARCH_PROJECTOR', 'LOCALVOICE_LLAMA_POLL')) {
     if ($wslEnv -notcontains $name) {
         $wslEnv += $name
     }
@@ -247,11 +246,17 @@ if (-not $NoServer -and -not (Test-VoiceServer)) {
     }
     Write-Host 'Voice server ready.'
 } elseif (Test-VoiceServer) {
-    $expectedModel = "$repo/models/LFM3-Omni-2B-GGUF/LFM3-Omni-2B-Q4_K_M.gguf"
-    $expectedProjector = "$repo/models/LFM3-Omni-2B-GGUF/mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
     if ($Heretic -or $Strong) {
         $expectedModel = $env:LOCALVOICE_LFM3_RESEARCH_MODEL
         $expectedProjector = $env:LOCALVOICE_LFM3_RESEARCH_PROJECTOR
+    } else {
+        $standardModelDir = if ($env:LOCALVOICE_LFM3_MODEL_DIR) {
+            $env:LOCALVOICE_LFM3_MODEL_DIR.TrimEnd('/')
+        } else {
+            "$repo/models/LFM3-Omni-2B-GGUF"
+        }
+        $expectedModel = "$standardModelDir/LFM3-Omni-2B-Q4_K_M.gguf"
+        $expectedProjector = "$standardModelDir/mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
     }
     Push-Location $repo
     try {
@@ -262,7 +267,7 @@ if (-not $NoServer -and -not (Test-VoiceServer)) {
     } finally {
         Pop-Location
     }
-    Write-Host "Reusing the already-running voice server; its loaded context is unchanged (restart it to apply $ContextSize tokens)."
+    Write-Host "Reusing the already-running voice server. Restart it to change model storage or apply $ContextSize context tokens."
 } else {
     throw "No healthy voice server at $health. Start it before using -NoServer."
 }

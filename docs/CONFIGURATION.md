@@ -62,6 +62,24 @@ in WSL to change attention, cache precision and slot count. The raw script
 sets `--top-k 40`, `--top-p 0.9`, `--min-p 0.05` and `--repeat-penalty 1.05`.
 Restart the server after changing these settings.
 
+### Load standard model files from Ubuntu storage
+
+If Ubuntu already has byte-identical copies of the standard GGUF and its
+projector, set `LOCALVOICE_LFM3_MODEL_DIR` to their absolute Ubuntu directory
+before launching from PowerShell. Verify both SHA-256 hashes against the
+repository model files first. For example, if the copies are under
+`turnwave-cache` in your Ubuntu home:
+
+```powershell
+$env:LOCALVOICE_LFM3_MODEL_DIR = (wsl -d Ubuntu --exec sh -c 'printf "%s" "$HOME/turnwave-cache/LFM3-Omni-2B-GGUF"').Trim()
+pwsh -File scripts/start_turnwave.ps1
+```
+
+Restart the local voice server to apply a directory change. Unset the
+variable before the restart to load the standard files from the Windows
+checkout. On reuse, the launcher verifies the live model and projector
+against the selected paths.
+
 ## Research GGUF selection
 
 Stop the standard server before reusing its port. Supply a model and a

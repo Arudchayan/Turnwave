@@ -81,6 +81,117 @@ launcher may still stop on a qualifying start, as it did here. See the
 [executed checks](benchmarks/notebooks/2026-12-15_voicebench_commit_guard.ipynb)
 and local `outputs/maintenance/public-benchmarks/voicebench/2026-12-15-commit-guard-study.json`.
 
+## Delayed lookup pilot — protocol (2026-12-15)
+
+Run the same initial uncontrolled-trial lookup and controlled-trial correction
+through `Assistant.submit_text` and `Assistant.submit_audio`. Use app-controlled
+timing: hold the first fixture lookup open until the replacement has been
+submitted, then let it return. The lookup uses the two frozen fictional
+inspection notes, with no network retrieval or model-based tool selection.
+The two correction cases pass only if the exact parsed arguments arrive in
+order, the old result and old speech are rejected, the current brief cites
+only the controlled note, and reopening preserves that brief. A typed Stop
+control must produce no final brief or reply. Keep the stubbed ASR/TTS rehearsal
+separate from any run with actual local LFM3 transcription and synthesis.
+Track time from replay submission to first captured output separately from
+audible acknowledgment and stop latency, which require a listening setup.
+Keep the existing launch and stop guards for any real LFM3 run and retain all
+started attempts.
+
+**Result — three of three on the local LFM3 path.** Both typed and replayed
+Microsoft David Desktop corrections dispatched `uncontrolled` followed by
+`controlled`. The old result did not produce playback. Both revision-2 briefs
+survived reopening and cited only the controlled note. Typed Stop produced no
+brief or audio. The offline control passed all three separately with stubbed
+transcription and test PCM. The live pilot used the original pinned model,
+projector, and runner on the Windows mount. Time from correction submission to
+first captured PCM was **0.14 s typed** and **2.44 s replayed speech** in these
+single trials. This does not measure audible acknowledgment, microphone
+endpointing, or stop latency. The lookup and citation are controlled fixture
+behavior, and the task revision is driven by the harness; the live evidence
+is the app, LFM3 transcription, and synthesized output.
+
+Windows commit headroom started at **13.20 GiB** and reached **8.50 GiB**,
+with **4.70 GiB** peak added commit at an unchanged limit. The process group
+and port closed; the inspected Windows logs had no new events 2004 or 18560.
+The ext4 retries were blocked at **10.91 GiB** and **11.46 GiB** before model
+launch. The first verified both artifact hashes; the second reused the
+verified cache and finished its input check in a separate process before
+sampling headroom. This is still no storage comparison and no evidence for
+reducing the 12 GiB start guard.
+
+**Blinded audio:** 48 hash-matched WAVs load in the listening page, totaling
+221.6 seconds. Human verdicts are pending and the route key remains closed.
+See the [verification notebook](benchmarks/notebooks/2026-12-15_jarvis_lookup_pilot.ipynb)
+and local `outputs/maintenance/voice-reliability/jarvis-lookup-pilot-study.json`.
+
+## Local startup and supervisor efficiency (2026-12-15)
+
+The same three-case lookup pilot ran twice from each filesystem with verified
+model and projector hashes and the same b12032 runner and arguments. All
+three cases passed in all four completed runs. Server readiness took **8.22
+and 12.34 s on ext4**, versus **38.05 and 65.34 s on the Windows mount**.
+Peak added Windows commit was **4.15–4.46 GiB** on ext4 and **4.70–4.86 GiB**
+on the Windows mount. Replayed correction to first captured PCM was **2.37–2.48
+s** on ext4 and **2.33–2.44 s** on the mount. These runs had different host and
+filesystem-cache states. They support trying ext4 for faster server startup;
+they do not show a warm speech speedup or isolate model memory. One
+Windows-mounted repeat was blocked at **10.97 GiB** before launch.
+
+The guard process previously imported the voice collector solely to read
+its constants. Moving those imports to the lightweight identity module
+reduced median incremental private commit on import from **366.38 MiB**
+to **5.42 MiB** across seven fresh Python processes per version, measured
+with `K32GetProcessMemoryInfo`. This removes about **361 MiB** from the
+Windows supervisor's import footprint. It does not reduce LFM3's allocations,
+its response time, or the memory used by the actual capture process. The
+Windows launcher now forwards an opt-in Ubuntu model directory; the
+standard launch path and benchmark thresholds stay the same. The
+[verification notebook](benchmarks/notebooks/2026-12-15_local_efficiency.ipynb)
+checks the local `outputs/maintenance/voice-reliability/lookup-efficiency-study.json`.
+
+## Repeated warm lookup phase diagnostic — protocol (2026-12-15)
+
+Use one guarded b12032 launch from the verified ext4 model cache with the
+unchanged 1,280-token, `q8_0`, projector-in-RAM configuration. Run five
+matched typed and SAPI-replayed corrections, alternating which input comes
+first, plus one typed Stop control. Record ASR duration, elapsed time to
+the TTS request, time from request to first decoded PCM, and time until
+the capture sink accepts audio. Keep every attempt and all original
+correctness checks. Sample Windows commit and GPU-wide memory and
+temperature. This decomposes a warm run; it is not a thermal soak, a
+comparison of optimization settings, or a measurement of audible latency.
+The 12 GiB start and 8 GiB stop guards still apply.
+
+**Result:** All **11/11** cases passed on one local ext4 LFM3 session. The
+five typed corrections had a median **0.16 s** to first captured PCM
+(range **0.14–0.33 s**). The five SAPI-replayed corrections had a median
+**2.33 s** (**2.26–2.36 s**), with median **1.28 s ASR** and **1.03 s from
+the TTS request to first PCM**. Typed TTS first PCM took a median **0.10 s**.
+For the same reply text, the median server interval from the TTS warning to
+slot launch was **0.974 s** after replay and **0.006 s** typed. The preceding
+task was cancelled and released in that interval for all five replays.
+Slot launch followed the cancellation log entry within **3.4–6.6 ms**.
+The pinned server's one-second wait before checking disconnect is a likely
+cause; the server-side close event was not timestamped. These are digital
+capture timings.
+Every corrected brief reopened with the intended source, and typed Stop
+left no brief or audio.
+
+The host started at **12.97 GiB** headroom and reached **8.44 GiB**, with
+**4.53 GiB** sampled peak added Windows commit. GPU-wide memory reached
+**2,465 / 4,096 MiB** and temperature peaked at **89 °C** in the samples.
+The server and port closed, with zero new events 2004 or 18560 in the
+checked window. This was a short phase diagnostic, not a cool-start thermal
+soak. No additional inference trials were started after the hot reading.
+
+A separate offline handoff control reproduced an old answer in the
+transcript marked `[interrupted]` when Stop arrived inside tool-answer
+formatting. No TTS call or audio playback occurred. The
+[council](benchmarks/PERFORMANCE_COUNCIL.md) records the remaining gaps and
+the bounded follow-ups. See the [verification notebook](benchmarks/notebooks/2026-12-15_lookup_phase_profile.ipynb)
+and local `outputs/maintenance/voice-reliability/lookup-phase-profile-study.json`.
+
 ## Spoken reply pilot — stopped at smoke check (2026-12-14)
 
 Compare stock and spoken-style instructions on the same 40 held-out cases

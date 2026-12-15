@@ -2,6 +2,8 @@ import csv
 import ctypes
 import math
 from datetime import datetime, timezone
+import subprocess
+import sys
 
 import pytest
 
@@ -9,6 +11,14 @@ from benchmarks import laptop_telemetry as telemetry
 
 UTC = timezone.utc
 FIXED_UTC = datetime(2026, 12, 15, 12, 0, 0, 123000, tzinfo=UTC)
+
+
+def test_commit_supervisor_import_does_not_load_voice_or_array_libraries():
+    script = (
+        "import sys; import benchmarks.voicebench_launch; "
+        "assert not {'numpy', 'pyarrow', 'torch', 'benchmarks.voicebench_smoke'}.intersection(sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=15)
 
 
 def make_snapshot(committed=8_000_000_000, limit=12_000_000_000, available=3_000_000_000):

@@ -11,6 +11,11 @@ from benchmarks.provenance import collect_provenance, sha256_file
 
 MODEL_SHA256 = "9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2"
 PROJECTOR_SHA256 = "0a746c0794782a16d4456b230c2a0b5888a2d94a6677211edbed7d7a4177a39a"
+MODEL_DIR = "models/LFM3-Omni-2B-GGUF"
+MODEL_NAME = "LFM3-Omni-2B-Q4_K_M.gguf"
+PROJECTOR_NAME = "mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+RUNNER = "models/runner/llama-b12032-cuda/files/llama-b12032/llama-server"
+URL = "http://127.0.0.1:8091"
 
 
 def collect(url, model, projector, runner):

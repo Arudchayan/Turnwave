@@ -14,7 +14,9 @@ from benchmarks.laptop_telemetry import read_windows_memory
 from benchmarks.provenance import sha256_file
 from benchmarks.voice_reliability import EvidenceRun, _encoded, _input_wav_info, _plan_hash, sha256
 from benchmarks.voice_reliability_bringup import CAP, capture, provenance
-from benchmarks.voice_reliability_identity import MODEL_SHA256, PROJECTOR_SHA256
+from benchmarks.voice_reliability_identity import (
+    MODEL_DIR, MODEL_NAME, MODEL_SHA256, PROJECTOR_NAME, PROJECTOR_SHA256, RUNNER, URL,
+)
 from benchmarks.voice_reliability_review import _validate_manifest
 from scripts.spoken_style_pilot import STOCK_STYLE
 
@@ -26,14 +28,9 @@ DATA = {
 }
 ROUTE = "recorded-interleaved"
 MODALITIES = ["text", "audio"]
-URL = "http://127.0.0.1:8091"
 ENDPOINT = "ws://127.0.0.1:8091/v1/realtime"
 SEED = 42
 GIB = 1024 ** 3
-MODEL_DIR = "models/LFM3-Omni-2B-GGUF"
-MODEL_NAME = "LFM3-Omni-2B-Q4_K_M.gguf"
-PROJECTOR_NAME = "mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
-RUNNER = "models/runner/llama-b12032-cuda/files/llama-b12032/llama-server"
 
 
 def load_sample(root):

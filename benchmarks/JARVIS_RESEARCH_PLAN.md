@@ -86,6 +86,22 @@ is accepted, expose progress grounded in actual events, and keep an
 interrupt or correction channel open. A timeout or denial should explain
 what did not happen instead of guessing a result.
 
+The [first delayed-lookup pilot](notebooks/2026-12-15_jarvis_lookup_pilot.ipynb)
+uses the real assistant entry points, frozen fictional notes, and a scripted
+revision. For a controlled replay, synthesize `initial.wav` and `correction.wav`
+with Microsoft David Desktop (16 kHz mono PCM16) using the two exact prompts
+in [`jarvis_lookup_pilot.py`](jarvis_lookup_pilot.py). Only the guarded command
+starts the model:
+
+```powershell
+$inputs = 'outputs/maintenance/voice-reliability/jarvis-lookup-inputs'
+python -m benchmarks.jarvis_lookup_pilot --inputs $inputs `
+  --out outputs/maintenance/voice-reliability/new-lookup-control
+
+python -m benchmarks.voicebench_launch --pilot-inputs $inputs `
+  --out outputs/maintenance/voice-reliability/new-lookup-live
+```
+
 ## One useful workflow to build toward
 
 1. The user asks: “Compare two public studies on whether intervention X

@@ -1,11 +1,14 @@
-"""Measure Windows commit during one guarded WSL VoiceBench smoke launch."""
+"""Measure Windows commit during one guarded WSL voice benchmark launch."""
 
 import argparse
 import csv
+import ctypes
 from datetime import datetime, timezone
 import json
 from pathlib import Path, PurePosixPath
 import shlex
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -14,9 +17,10 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 from benchmarks.laptop_telemetry import read_windows_memory
-from benchmarks.voicebench_smoke import GIB, MODEL_DIR, MODEL_NAME, PROJECTOR_NAME, RUNNER, URL, load_sample
+from benchmarks.voice_reliability_identity import MODEL_DIR, MODEL_NAME, PROJECTOR_NAME, RUNNER, URL
 
 WSL = ["wsl.exe", "-d", "Ubuntu", "--exec"]
+GIB = 2 ** 30
 START = 12 * GIB
 ABORT = 8 * GIB
 INTERVAL = 0.25
@@ -48,6 +52,35 @@ def healthy():
         return False
 
 
+def host_listening():
+    """Read the Windows IPv4 and IPv6 TCP listener tables without connecting."""
+    read = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    dword = ctypes.c_uint32
+    read.argtypes = (ctypes.c_void_p, ctypes.POINTER(dword), ctypes.c_int, dword, ctypes.c_int, dword)
+    read.restype = dword
+    listener_table = 3  # TCP_TABLE_OWNER_PID_LISTENER
+    insufficient_buffer = 122
+    # The DWORD row count is followed by MIB_TCP[6]ROW_OWNER_PID entries.
+    for family, row_bytes, port_offset in ((socket.AF_INET, 24, 8), (socket.AF_INET6, 56, 20)):
+        size = dword()
+        table = None
+        status = read(None, ctypes.byref(size), 0, family, listener_table, 0)
+        for _ in range(3):
+            if status != insufficient_buffer:
+                break
+            table = ctypes.create_string_buffer(size.value)
+            status = read(table, ctypes.byref(size), 0, family, listener_table, 0)
+        if status:
+            raise ctypes.WinError(status)
+        count, = struct.unpack_from("<I", table)
+        for index in range(count):
+            offset = 4 + index * row_bytes + port_offset
+            port, = struct.unpack_from("!H", table, offset)
+            if port == 8091:
+                return True
+    return False
+
+
 def signal_owned(pid_file, token, signal):
     if not pid_file.is_file():
         return None
@@ -59,14 +92,19 @@ import sys
 
 group = int(sys.argv[1])
 marker = b'TURNWAVE_PROBE_OWNER=' + sys.argv[2].encode()
+unreadable = False
 for proc in Path('/proc').glob('[0-9]*'):
     try:
-        if os.getpgid(int(proc.name)) == group and marker in (proc / 'environ').read_bytes().split(b'\\0'):
+        if os.getpgid(int(proc.name)) != group:
+            continue
+        if marker in (proc / 'environ').read_bytes().split(b'\\0'):
             break
-    except (FileNotFoundError, PermissionError, ProcessLookupError):
+    except (FileNotFoundError, ProcessLookupError):
         continue
+    except PermissionError:
+        unreadable = True
 else:
-    sys.exit(3)
+    sys.exit(4 if unreadable else 3)
 if sys.argv[3] != 'check':
     try:
         os.killpg(group, Signals['SIG' + sys.argv[3]])
@@ -96,7 +134,7 @@ def stop_owned(server, pid_file, token, measurement, record):
         record["owned_group_closed"] = signal_owned(pid_file, token, "check") == 3
     finally:
         try:
-            record["port_closed"] = not listener(measurement, "shutdown") and not healthy()
+            record["port_closed"] = not listener(measurement, "shutdown") and not host_listening()
         finally:
             measurement.sample("shutdown")
 
@@ -136,12 +174,12 @@ class Measurement:
                 child.wait(timeout=10)
 
 
-def run(data, output, model_dir, measurement, record):
+def run(command, output, model_dir, measurement, record):
     measurement.sample("before_listener_probe")
-    occupied = listener(measurement, "listener_probe")
+    occupied = listener(measurement, "listener_probe") or host_listening()
     idle = measurement.sample("before_launch")
     record["initial_headroom_bytes"] = idle.headroom_bytes
-    if occupied or healthy():
+    if occupied:
         raise RuntimeError("Port 8091 already has a listener")
     if idle.headroom_bytes < START:
         raise RuntimeError(f"Start requires 12 GiB; observed {idle.headroom_bytes / GIB:.2f} GiB")
@@ -173,19 +211,22 @@ def run(data, output, model_dir, measurement, record):
                 "--model", str(model_dir / MODEL_NAME), "--projector", str(model_dir / PROJECTOR_NAME),
                 "--runner", RUNNER, "--out", identity.as_posix(),
             ], "identity", 60)
-            measurement.child([
-                sys.executable, "-m", "benchmarks.voicebench_smoke", "--data", str(data),
-                "capture", "--identity", str(identity), "--run", str(output / "capture"), "--model-dir", str(model_dir),
-            ], "capture", 315)
+            measurement.child([*command, "--identity", str(identity), "--model-dir", str(model_dir)], "capture", 315)
         finally:
-            stop_owned(server, pid_file, token, measurement, record)
-        if not record["port_closed"] or not record["owned_group_closed"]:
+            try:
+                stop_owned(server, pid_file, token, measurement, record)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                record["cleanup_failure"] = str(exc)
+        if "cleanup_failure" in record or not record["port_closed"] or not record["owned_group_closed"]:
             raise RuntimeError("Could not confirm closure of the owned WSL process group and port 8091")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, required=True)
+    probe = parser.add_mutually_exclusive_group(required=True)
+    probe.add_argument("--data", type=Path, help="staged VoiceBench data directory")
+    probe.add_argument("--pilot-inputs", type=Path, help="two frozen synthetic lookup WAVs")
+    parser.add_argument("--pilot-repetitions", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--out", type=Path, required=True, help="new relative path in the Windows checkout")
     parser.add_argument("--model-dir", type=PurePosixPath, default=PurePosixPath(MODEL_DIR),
                         help="Ubuntu model directory; omit for the Windows-mounted repository copy")
@@ -194,19 +235,35 @@ def main(argv=None):
         parser.error("Run from the Windows checkout with a relative output path")
     if str(args.model_dir) != MODEL_DIR and not args.model_dir.is_absolute():
         parser.error("An overridden model directory must be an absolute Ubuntu path")
-    load_sample(args.data)
+    if args.pilot_inputs is None:
+        if args.pilot_repetitions != 1:
+            parser.error("--pilot-repetitions requires --pilot-inputs")
+        module = [sys.executable, "-m", "benchmarks.voicebench_smoke", "--data", str(args.data)]
+        check = [*module, "check"]
+        command = [*module, "capture", "--run", str(args.out / "capture")]
+    else:
+        module = [sys.executable, "-m", "benchmarks.jarvis_lookup_pilot", "--inputs", str(args.pilot_inputs)]
+        check = [*module, "--check-inputs"]
+        command = [*module, "--out", str(args.out / "pilot"), "--repetitions", str(args.pilot_repetitions)]
+    # Avoid retaining fixture-decoder allocations in the process enforcing the guard.
+    subprocess.run(check, check=True, timeout=30)
     args.out.mkdir(parents=True, exist_ok=False)
     record = {"start_required_bytes": START, "in_run_abort_below_bytes": ABORT}
+    status = 0
     try:
         with (args.out / "commit.csv").open("x", encoding="utf-8", newline="") as stream:
-            run(args.data, args.out, args.model_dir, Measurement(stream), record)
+            run(command, args.out, args.model_dir, Measurement(stream), record)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         record["failure"] = str(exc)
+        status = 1
+    except KeyboardInterrupt:
+        record["failure"] = "Interrupted by operator"
+        status = 130
     with (args.out / "launch.json").open("x", encoding="utf-8") as stream:
         json.dump(record, stream, indent=2)
         stream.write("\n")
     print(json.dumps(record, indent=2))
-    return 1 if "failure" in record else 0
+    return status
 
 
 if __name__ == "__main__":
