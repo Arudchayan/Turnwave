@@ -137,6 +137,31 @@ response completed. The runner now requires audio. This explains how the
 previous runner accepted the reply, but does not establish why no audio
 was generated.
 
+## Readiness before the full comparison
+
+The retry verifies one successful path through the stack. It does not
+establish repeatability: the same four requests produced different replies
+across the two sessions despite `temp=0`, and both sessions reported the
+runner's default seed sentinel (`4294967295`). Seed 42 in the earlier reports
+only shuffled blinded grades. Both sessions spent over a minute on the first
+request; later requests are not a cold-start estimate.
+
+Before allocating another GPU, test the upload and evidence-writing path
+offline, including an intentional failure and a time limit. Check that it
+keeps partial results, can verify all downloaded digests, and stops the server.
+Agree who will release the remote runtime and verify it is gone; stopping a
+kernel is not enough. Pin generation settings separately from the blinding
+seed and confirm what the server actually reports. Do not infer determinism
+from configuration alone.
+
+The next live check, if approved, should repeat a small set of **separate
+diagnostic prompts**, including text followed by audio and a follow-up with
+prior context. Alternate arm order and record audio event counts, completion
+status, and any decoder usage the server reports. Budget for cold start
+separately. If a text-only completion recurs, preserve the event trace and
+stop rather than retrying it out of the results. Keep the 40 scored cases
+reserved and obtain separate approval before running the full comparison.
+
 Dry-run the harness without an accelerator. After approval, transfer a small
 SHA-256 test file from the runtime via Colab's browser download before fetching
 the large assets. Stop if that round trip fails. Download the executed notebook

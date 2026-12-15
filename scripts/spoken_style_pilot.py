@@ -104,7 +104,7 @@ def request_order(cases, smoke):
 def server_provenance(url, model_path, projector_path):
     model, projector, served_id = verify_server(url, model_path, projector_path)
     record = collect_provenance(server_url=url, model_path=model,
-                                projector_path=projector, seed=BLIND_SEED)
+                                projector_path=projector)
     reported_model = record["server_model_path"]
     if not _nonblank(reported_model) or local_path(reported_model) != model:
         raise ValueError("/props model_path disagrees with the verified llama-server model")
@@ -117,7 +117,9 @@ def server_provenance(url, model_path, projector_path):
     for field in ("git_commit", "git_dirty", "model_sha256", "projector_sha256"):
         if record[field] is None:
             raise ValueError(f"Could not verify {field}")
-    return dict(record, model_path=str(model), projector_path=str(projector), served_id=served_id)
+    return dict(record, model_path=str(model), projector_path=str(projector),
+                served_id=served_id, server_reported_seed=params.get("seed"),
+                blind_seed=BLIND_SEED)
 
 
 def realtime_request(url, instructions, text):
@@ -249,7 +251,7 @@ def main(argv=None):
             "model_path": str(args.model_path) if args.model_path else None,
             "projector_path": str(args.projector_path) if args.projector_path else None,
             "out_dir": str(args.out_dir) if args.out_dir else None,
-            "seed": BLIND_SEED,
+            "blind_seed": BLIND_SEED,
             "temperature": 0,
             "max_output_tokens": MAX_TOKENS,
             "reply_token_metric": "server /tokenize on visible reply text, add_special=false",

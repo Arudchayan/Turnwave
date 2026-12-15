@@ -22,6 +22,15 @@ the executed kernel inputs and output excerpts. The full smoke records and
 their verified hashes are in the local study directory
 `outputs/maintenance/spoken-style-pilot/2026-12-14/`.
 
+**Same-day smoke retry.** On a second Standard T4, the audio-required runner
+at `877c0f4` captured text and decoded audio for **all four requests**, with
+no reported errors or cap hits. The missing audio did not recur under the
+same pinned model and runner versions. Four requests cannot establish that
+audio is now reliable or that either prompt is better. The full comparison
+did not run. See the [retry notebook](benchmarks/notebooks/2026-12-14_spoken_style_smoke_retry.ipynb)
+and the hash-verified local study under
+`outputs/maintenance/spoken-style-pilot/2026-12-14-retry/`.
+
 ## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
 
 Read-only local CPU scan of the unmodified HF checkpoint and separate codec.

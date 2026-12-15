@@ -170,7 +170,8 @@ def test_server_provenance(tmp_path, monkeypatch, mismatch, temperature):
     model, projector = tmp_path / "model.gguf", tmp_path / "projector.gguf"
     record = {
         "server_model_path": str(tmp_path / "other.gguf" if mismatch else model),
-        "server_props": {"default_generation_settings": {"params": {"temperature": temperature}}},
+        "server_props": {"default_generation_settings": {
+            "params": {"temperature": temperature, "seed": 4294967295}}},
         "git_commit": "fake commit", "git_dirty": False,
         "model_sha256": "fake model hash", "projector_sha256": "fake projector hash",
     }
@@ -181,12 +182,19 @@ def test_server_provenance(tmp_path, monkeypatch, mismatch, temperature):
         return model, projector, model.name
 
     monkeypatch.setattr(pilot, "verify_server", verified)
-    monkeypatch.setattr(pilot, "collect_provenance", lambda **kwargs: record)
+    def collect(**kwargs):
+        assert kwargs.get("seed") is None
+        return record
+
+    monkeypatch.setattr(pilot, "collect_provenance", collect)
     if mismatch or temperature:
         with pytest.raises(ValueError, match="disagrees" if mismatch else "greedy"):
             pilot.server_provenance(pilot.DEFAULT_URL, model, projector)
     else:
-        assert pilot.server_provenance(pilot.DEFAULT_URL, model, projector)["served_id"] == model.name
+        provenance = pilot.server_provenance(pilot.DEFAULT_URL, model, projector)
+        assert provenance["served_id"] == model.name
+        assert provenance["server_reported_seed"] == 4294967295
+        assert provenance["blind_seed"] == 42
 
 
 @pytest.mark.parametrize("has_audio", [True, False])
