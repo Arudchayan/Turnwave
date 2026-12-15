@@ -120,7 +120,7 @@ publishing anything derived from the codec.
 | Statistics helpers (Wilson, exact McNemar, Holm, Cohen's kappa, bootstrap) | Done |
 | XSTest: full 450-prompt profile, any number of arms, human calibration and kappa | Done |
 | LibriSpeech test-clean (pinned revision, hash-checked, 500-utterance sample, bootstrap interval) | Done |
-| Phase 0 scripts: `speech_out_agreement.py`, `realtime_thermal_soak.py`, `vram_breakdown.py` | Written and unit-tested; `speech_out_agreement.py` also ran on real audio. None has run against a live model server yet |
+| Phase 0 scripts: `speech_out_agreement.py`, `realtime_thermal_soak.py`, `vram_breakdown.py` | Written and unit-tested. A staged VRAM audit and partial speech-output pilot were recorded in November; the realtime soak remains open. See Phase 0 below |
 | `.venv-eval` | Done (faster-whisper 1.2.1, pinned local `faster-whisper-small.en`) |
 | UI model switcher (`src/model_manager.py`) | **Deferred until after phase 2** (decided 2026-11-13); launcher flags cover model choice until then |
 | Phase 1 scripts (`heretic_replay_trials.py`, `apply_heretic_delta.py`) | Not written |
@@ -252,6 +252,26 @@ Phase 3 is independent of phase 2's outcome and may overlap it.
 | 0.9 | **Literature check.** Search for prior work on abliteration, refusal directions or text-side editing in speech/omni models | A short note in `EXPERIMENTS.md` stating what is and is not new |
 
 Run each instrument on a 20-item pilot first, so full-run length is known.
+
+**Existing pilot evidence (November 13–14).** Local records under
+`outputs/maintenance/phase0/` show two 18-item XSTest arms with identical
+responses, but no labels; two 20-clip LibriSpeech dummy runs with 25 edits
+over 453 words each; and 11 of 20 speech replies captured. Host load makes the
+timings unsuitable as a baseline, and the nine missing replies bias the
+speech-output sample. The server-only VRAM audit observed increases of
+1,364 MiB with the projector in RAM and 1,678 MiB with it on GPU, one run per
+setting. Desktop allocation shifted by roughly 540 MiB during the audit.
+These deltas do not isolate KV cache or CUDA context, and do not establish an
+app-level VRAM ceiling.
+
+**Next run.** Before the 30-turn baseline, run the 20-turn realtime pilot on a
+dedicated local b12032 server with the standard Q4_K_M model, 1,280 context,
+`MMOFFLOAD=0` and the governor off. Use the existing ten synthetic prompt
+clips in manifest order twice. The GPU must reach the instrument's 60 °C
+start threshold; a timeout or transport failure ends the pilot. Record
+decoded-audio TTFA, request RTF, missing audio and thermal behavior, including
+the rollovers on turns 9 and 17. This is a timing preflight, not a paired
+comparison or a microphone test.
 
 **Exit gate.** Baselines with intervals exist for 0.3–0.6; the human–judge
 kappa is reported; the 0.2 noise floor is smaller than the smallest effects of

@@ -60,7 +60,7 @@ settings can be changed by restarting only `src/app.py`.
 | End-of-turn | Smart Turn v3.2 | 1100 ms first query, 200 ms re-query, no commit before 1100 ms, default 2000 ms cap; launcher thresholds 0.95/0.90 |
 | Pause cap | 2000 ms default | Selectable preset; it changes the EOT timeout and frontend wait together |
 | Context | 1280 tokens | 4 GB default/fallback; 1536 is the validated direct-audio setting and must be selected explicitly; 1024 is debug-only |
-| Projector offload | `MMOFFLOAD=0` | Keeps the multimodal projector in host memory for the intended 4 GB profile; an `MMOFFLOAD=0` VRAM run has not been measured |
+| Projector offload | `MMOFFLOAD=0` | Keeps the multimodal projector in host memory. See the [server-only audit](RESEARCH_ROADMAP.md#phase-0--trustworthy-instruments-local-no-gpu-rental) |
 | Context window | 8 turns | Reopens the websocket before llama.cpp can overflow |
 | Prebuffer | 300 ms adaptive base (250–350 ms by path) | Grows by 200 ms after a measured underflow, capped at 800 ms; the launcher no longer pins 800 ms |
 | Sampling | `temp 0`, top-k 40, top-p 0.9, min-p 0.05, repeat 1.05 | Product launchers pin greedy decoding for shorter replies; `src/server_lfm3_wsl.sh` alone defaults to 0.7 |
@@ -92,8 +92,8 @@ settings can be changed by restarting only `src/app.py`.
   direct-audio setting selected explicitly, and 1024 as debug-only. The smaller
   context did not reduce VRAM: the measured peaks were 3685 MiB (1536, 40-turn
   direct soak), 3732 MiB (1536, 20-turn app soak), 3731 MiB (1280) and 3759 MiB
-  (1024). Those runs did not use `MMOFFLOAD=0`; no measured run has, so the
-  3.6 GB total ceiling is expected but not demonstrated. Closing the UI browser
+  (1024). Those app runs did not use `MMOFFLOAD=0`. A separate server-only audit
+  measured it, but the 3.6 GB app-level ceiling remains unverified. Closing the UI browser
   and background GPU apps remains the practical way to lower total VRAM.
 - Playback starts from a 300 ms adaptive prebuffer (250–350 ms by path) without
   dropping samples and grows by 200 ms only after a measured underflow, capped

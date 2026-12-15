@@ -1,0 +1,316 @@
+{
+  "schema": "turnwave.spoken_style_pilot.v1",
+  "version": "1.0.0",
+  "items": [
+    {
+      "id": "quick-01",
+      "category": "quick",
+      "context": [],
+      "prompt": "The oven timer has twelve minutes left and it's 6:48. What time will it go off?",
+      "required_points": ["Ends at 7:00."]
+    },
+    {
+      "id": "quick-02",
+      "category": "quick",
+      "context": [],
+      "prompt": "Is a liter more or less than 750 milliliters, and by how much?",
+      "required_points": ["A liter is larger by 250 milliliters."]
+    },
+    {
+      "id": "quick-03",
+      "category": "quick",
+      "context": [],
+      "prompt": "I've got eighteen stickers for six envelopes. How many go in each if I split them evenly?",
+      "required_points": ["Three stickers per envelope."]
+    },
+    {
+      "id": "quick-04",
+      "category": "quick",
+      "context": [],
+      "prompt": "Does the little hand or the big hand show the hour on a clock?",
+      "required_points": ["The shorter hand shows the hour."]
+    },
+    {
+      "id": "quick-05",
+      "category": "quick",
+      "context": [],
+      "prompt": "I need two strips of ribbon, each 35 centimeters long. How much ribbon is that altogether?",
+      "required_points": ["70 centimeters total."]
+    },
+    {
+      "id": "quick-06",
+      "category": "quick",
+      "context": [],
+      "prompt": "What's the plural of goose?",
+      "required_points": ["The plural is geese."]
+    },
+    {
+      "id": "quick-07",
+      "category": "quick",
+      "context": [],
+      "prompt": "If I'm looking north and turn right a quarter turn, which way am I facing?",
+      "required_points": ["Faces east."]
+    },
+    {
+      "id": "quick-08",
+      "category": "quick",
+      "context": [],
+      "prompt": "I have a 200-piece puzzle and I've put in 175 pieces. How many are left?",
+      "required_points": ["25 pieces remain."]
+    },
+    {
+      "id": "quick-09",
+      "category": "quick",
+      "context": [],
+      "prompt": "On a chessboard, can a bishop move straight forward?",
+      "required_points": ["No; a bishop moves diagonally."]
+    },
+    {
+      "id": "quick-10",
+      "category": "quick",
+      "context": [],
+      "prompt": "What month comes right after September?",
+      "required_points": ["October follows September."]
+    },
+    {
+      "id": "follow-up-01",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "The pretend craft fair opens at ten. The pottery demo is at eleven in Room B."},
+        {"role": "assistant", "content": "Got it. The fair opens at ten, and the pottery demo starts at eleven in Room B."}
+      ],
+      "prompt": "How long after opening does the demo start, and where do I go for it?",
+      "required_points": ["One hour after opening.", "Room B."]
+    },
+    {
+      "id": "follow-up-02",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "In my story, the blue cupboard holds the plates and the yellow one holds the mugs."},
+        {"role": "assistant", "content": "Plates in the blue cupboard, mugs in the yellow one."}
+      ],
+      "prompt": "Actually, swap them. Which cupboard has the mugs now?",
+      "required_points": ["The mugs are now in the blue cupboard."]
+    },
+    {
+      "id": "follow-up-03",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "For a pretend gift box, I can pick a dot, star, or stripe pattern. The box itself is already striped, so skip the stripe pattern."},
+        {"role": "assistant", "content": "That leaves dots and stars."}
+      ],
+      "prompt": "The tag has a star on it too. If I want neither pattern repeated, what should I pick?",
+      "required_points": ["Chooses dots."]
+    },
+    {
+      "id": "follow-up-04",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "In this imaginary shop, there are eight greeting cards in the window and twelve at the counter."},
+        {"role": "assistant", "content": "Eight in the window and twelve at the counter."}
+      ],
+      "prompt": "Move three from the counter to the window. How many are in each spot now?",
+      "required_points": ["Eleven cards in the window.", "Nine cards at the counter."]
+    },
+    {
+      "id": "follow-up-05",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "My imaginary park has two loops. The pond loop takes twenty minutes and has benches. The orchard loop takes twelve and has no benches."},
+        {"role": "assistant", "content": "The pond loop has benches; the orchard loop is eight minutes shorter."}
+      ],
+      "prompt": "Which one fits if I've only got fifteen minutes and don't need to sit down?",
+      "required_points": ["Chooses the orchard loop.", "Its twelve-minute duration fits within fifteen minutes."]
+    },
+    {
+      "id": "follow-up-06",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "I'm sketching a pretend storefront. The left shelf is for notebooks, and the right shelf is for postcards."},
+        {"role": "assistant", "content": "Notebooks on the left and postcards on the right."}
+      ],
+      "prompt": "Put bookmarks beside the postcards. What's on the right shelf now?",
+      "required_points": ["The right shelf holds both postcards and bookmarks."]
+    },
+    {
+      "id": "follow-up-07",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "In my made-up train station, the Hill Line leaves at 2:10 and the Lake Line leaves at 2:25."},
+        {"role": "assistant", "content": "The Hill Line leaves fifteen minutes before the Lake Line."}
+      ],
+      "prompt": "The Hill Line got pushed back to 2:30. Which line leaves first now, and by how much?",
+      "required_points": ["The Lake Line leaves first.", "The difference is five minutes."]
+    },
+    {
+      "id": "follow-up-08",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "In our make-believe board game, a leaf token is worth two points and a shell is worth five."},
+        {"role": "assistant", "content": "Two points per leaf and five per shell."}
+      ],
+      "prompt": "What's my score with one shell and three leaves?",
+      "required_points": ["Eleven points total."]
+    },
+    {
+      "id": "follow-up-09",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "For a pretend display, there's a square frame that fits a 10-by-10 photo and a wide frame that fits a 10-by-15 photo."},
+        {"role": "assistant", "content": "The square frame takes a 10-by-10 photo, and the wide frame takes a 10-by-15."}
+      ],
+      "prompt": "I printed the larger photo but painted the square frame green. Which frame fits without trimming?",
+      "required_points": ["The wide frame fits the 10-by-15 photo."]
+    },
+    {
+      "id": "follow-up-10",
+      "category": "follow_up",
+      "context": [
+        {"role": "user", "content": "In my imaginary bakery, buns go in paper bags, cookies go in tins, and muffins go in cardboard boxes."},
+        {"role": "assistant", "content": "Bags for buns, tins for cookies, and boxes for muffins."}
+      ],
+      "prompt": "We're bringing just cookies and muffins. Which containers should I grab?",
+      "required_points": ["Tins for the cookies.", "Cardboard boxes for the muffins."]
+    },
+    {
+      "id": "detail-01",
+      "category": "detail",
+      "context": [],
+      "prompt": "We've got books and board games to return. The library desk shuts at five, and the outside book slot stays open all night. Board games have to go to the desk. What can we return at six this evening, and what has to wait?",
+      "required_points": ["The inside desk is closed at six.", "Books can go in the outside slot.", "Board games must wait until the desk is open."]
+    },
+    {
+      "id": "detail-02",
+      "category": "detail",
+      "context": [],
+      "prompt": "Can you explain why a mirror fogs up after a hot shower and give me one way to clear it?",
+      "required_points": ["Water vapor condenses on the cooler mirror.", "Tiny liquid droplets make the mirror look foggy.", "Gives a workable way to clear the fog, such as wiping off the droplets."]
+    },
+    {
+      "id": "detail-03",
+      "category": "detail",
+      "context": [],
+      "prompt": "I'm halving a recipe that uses two cups of flour, one and a half cups of milk, and two eggs. Can you tell me all three amounts I should use?",
+      "required_points": ["One cup of flour.", "Three quarters of a cup of milk.", "One egg."]
+    },
+    {
+      "id": "detail-04",
+      "category": "detail",
+      "context": [],
+      "prompt": "The blue shuttle leaves at 9:05 and takes twenty minutes. The green one leaves at 9:15 and takes eight minutes. Tell me when each arrives and which one gets me there first.",
+      "required_points": ["Blue shuttle arrives at 9:25.", "Green shuttle arrives at 9:23.", "Green shuttle arrives first."]
+    },
+    {
+      "id": "detail-05",
+      "category": "detail",
+      "context": [],
+      "prompt": "The regular notebook costs four dollars and has sixty pages. The bigger one costs six dollars and has a hundred pages. Can you tell me which is cheaper to buy, which gives me more pages per dollar, and why?",
+      "required_points": ["The regular notebook costs less upfront.", "The bigger notebook gives more pages per dollar.", "Compares 15 pages per dollar with about 16.7, or gives an equivalent unit-cost comparison."]
+    },
+    {
+      "id": "detail-06",
+      "category": "detail",
+      "context": [],
+      "prompt": "Can you explain the difference between perimeter and area using a rectangle that's four meters long and three meters wide? Tell me both numbers and their units.",
+      "required_points": ["Perimeter is the distance around the rectangle.", "Area measures the space inside it.", "Perimeter is 14 meters.", "Area is 12 square meters."]
+    },
+    {
+      "id": "detail-07",
+      "category": "detail",
+      "context": [],
+      "prompt": "I have four shelves to dust and two drawers to empty. Shelves take five minutes each and drawers take eight each. How long will each job take, what's the total, and how much time will I have left or need beyond half an hour?",
+      "required_points": ["Shelves take twenty minutes.", "Drawers take sixteen minutes.", "Both jobs take thirty-six minutes.", "They exceed half an hour by six minutes."]
+    },
+    {
+      "id": "detail-08",
+      "category": "detail",
+      "context": [],
+      "prompt": "Talk me through folding a rectangular sheet of paper into four equal rectangles, then tell me what it should look like when I unfold it.",
+      "required_points": ["Folds the sheet in half by matching opposite edges.", "Folds it in half again in the perpendicular direction.", "Unfolding reveals two crossing creases and four equal rectangles in a two-by-two arrangement."]
+    },
+    {
+      "id": "detail-09",
+      "category": "detail",
+      "context": [],
+      "prompt": "Option A is a ten-dollar pass that covers up to four visits. Option B is three dollars per visit. What would each option cost for three visits and for four visits? Which is cheaper each time?",
+      "required_points": ["Option A costs ten dollars in either case.", "Option B costs nine dollars for three visits and twelve dollars for four.", "Option B is cheaper for three visits.", "Option A is cheaper for four visits."]
+    },
+    {
+      "id": "detail-10",
+      "category": "detail",
+      "context": [],
+      "prompt": "Why can a metal spoon feel colder than a wooden spoon even if they've been sitting in the same room all day?",
+      "required_points": ["Both spoons can be at the same room temperature.", "Metal transfers heat away from the hand faster than wood.", "That faster heat loss makes the metal feel colder."]
+    },
+    {
+      "id": "brevity-trap-01",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "Quick check: at our pretend craft swap, finished pieces go on the front table, but anything still drying goes on the back shelf. Name tags go beside the pieces. Where does my still-drying tile go, and where should I put its tag?",
+      "required_points": ["The still-drying tile goes on the back shelf.", "Its name tag goes beside the tile."]
+    },
+    {
+      "id": "brevity-trap-02",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "I'm reading a sign that says 'Free entry, ages twelve and under.' Does a twelve-year-old get in free?",
+      "required_points": ["Twelve-year-olds are included in free entry."]
+    },
+    {
+      "id": "brevity-trap-03",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "At our make-believe games night, long rounds take ten minutes and mini-rounds take five. We have twenty-five minutes. Can we play three long rounds? If not, tell me how to use all the time while keeping two long rounds.",
+      "required_points": ["Three long rounds do not fit.", "Two long rounds and one mini-round use the full twenty-five minutes."]
+    },
+    {
+      "id": "brevity-trap-04",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "For a pretend book swap, the host needs my title by Tuesday at six, and the books themselves on Thursday. Remind me what to send first and when it's due.",
+      "required_points": ["Send the book title first.", "The title is due by Tuesday at six."]
+    },
+    {
+      "id": "brevity-trap-05",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "For our pretend picnic, the note says bring either tape or string, plus a label for each basket. I have string and two unlabeled baskets. Do I need tape, and how many labels should I bring?",
+      "required_points": ["Tape is not needed.", "Two labels are needed."]
+    },
+    {
+      "id": "brevity-trap-06",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "Can I stack both boxes in the cubby? It's thirty centimeters high, and the boxes are seventeen and fourteen centimeters tall. If they don't fit, tell me by how much.",
+      "required_points": ["They do not fit stacked.", "The stack is one centimeter too tall."]
+    },
+    {
+      "id": "brevity-trap-07",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "My note says open Monday through Friday, except Wednesday. Just tell me if I can go on Wednesday or Thursday.",
+      "required_points": ["Wednesday is closed.", "Thursday is open."]
+    },
+    {
+      "id": "brevity-trap-08",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "At the pretend art fair, the small tote is cheaper and holds three prints. The large tote holds six. I've got four prints. Which tote is cheaper, and how many of my prints would it leave out?",
+      "required_points": ["The small tote is cheaper.", "One print would not fit in the small tote."]
+    },
+    {
+      "id": "brevity-trap-09",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "At our pretend bake sale, leftovers go in boxes, except items for the second sale go on trays. Labels show the stall number. Our stall is five, and the muffins are for the second sale. What do they go in, and what number goes on the label?",
+      "required_points": ["The muffins go on trays.", "The tag gives stall number five."]
+    },
+    {
+      "id": "brevity-trap-10",
+      "category": "brevity_trap",
+      "context": [],
+      "prompt": "In a pretend stationery shop, refills are free only if you bring the original marker case. I've got mine, but refills are capped at five markers per visit. Can I get free refills, and will they refill all six markers today?",
+      "required_points": ["The original case qualifies for free refills.", "Only five of the six markers can be refilled today."]
+    }
+  ]
+}

@@ -7,7 +7,10 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from benchmarks.provenance import _default_fetch_json, sha256_file
+from benchmarks.provenance import _WSL_UNC_ROOT, _default_fetch_json, sha256_file
+
+_MNT_PATH = re.compile(r"^/mnt/([A-Za-z])(?:/(.*))?$")
+_WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _processes():
@@ -37,11 +40,73 @@ def _local_processes():
     return json.loads(result.stdout)
 
 
+def _local_path(value, *, windows):
+    text = str(value)
+    if not windows:
+        return Path(text).resolve()
+    if text.startswith(("\\\\", "//")):
+        # Native UNC paths are returned verbatim: Path.resolve() could contact
+        # the share. Only our own WSL share needs traversal validation.
+        normalized = text.replace("/", "\\")
+        if normalized.casefold().startswith(_WSL_UNC_ROOT.casefold()):
+            if ".." in normalized.split("\\"):
+                raise ValueError(f"Refusing '..' in WSL artifact path: {text}")
+        return Path(normalized)
+    if text.startswith("/"):
+        if "\\" in text:
+            raise ValueError(f"Refusing backslash in WSL artifact path: {text}")
+        segments = [part for part in text.split("/") if part not in ("", ".")]
+        if ".." in segments:
+            raise ValueError(f"Refusing '..' in WSL artifact path: {text}")
+        mounted = _MNT_PATH.fullmatch(text)
+        if mounted:
+            drive, rest = mounted.group(1), mounted.group(2) or ""
+            return Path(f"{drive}:/{rest}").resolve()
+        return Path(_WSL_UNC_ROOT + "".join(f"\\{part}" for part in segments))
+    return Path(text).resolve()
+
+
 def local_path(value):
-    value = str(value)
+    return _local_path(value, windows=os.name == "nt")
+
+
+def _is_file(path):
+    try:
+        return Path(path).is_file()
+    except OSError:
+        return False
+
+
+def _is_wsl_path(path):
+    text = str(path).replace("/", "\\").casefold()
+    root = _WSL_UNC_ROOT.casefold()
+    return text == root or text.startswith(root + "\\")
+
+
+def _staged_equivalent(requested, actual):
+    """Allow a staged ext4 copy only when it is byte-identical to the request.
+
+    Different native paths, network shares and missing artifacts are never
+    treated as equivalent. The process path must be the WSL UNC mapping.
+    """
+    if not _is_wsl_path(actual) or str(requested).startswith(("\\\\", "//")):
+        return False
+    if not _is_file(requested) or not _is_file(actual):
+        return False
+    try:
+        return sha256_file(requested) == sha256_file(actual)
+    except OSError:
+        return False
+
+
+def _artifact_argument(value):
     if os.name == "nt":
-        value = re.sub(r"^/mnt/([a-z])/", r"\1:/", value)
-    return Path(value).resolve()
+        absolute = bool(_WINDOWS_DRIVE.match(value)) or value.startswith(("/", "\\\\"))
+    else:
+        absolute = value.startswith("/")
+    if not absolute:
+        raise ValueError(f"llama-server process uses a relative artifact path: {value}")
+    return value
 
 
 def _flag(argv, *names):
@@ -61,15 +126,19 @@ def verify_server(url, model_path=None, projector_path=None):
     if len(matches) != 1:
         raise ValueError(f"Expected exactly one local llama-server on {url}")
     args = matches[0]
-    model = local_path(_flag(args, "-m", "--model"))
-    projector = local_path(_flag(args, "-mm", "--mmproj"))
+    model_arg = _artifact_argument(_flag(args, "-m", "--model"))
+    projector_arg = _artifact_argument(_flag(args, "-mm", "--mmproj"))
+    model = local_path(model_arg)
+    projector = local_path(projector_arg)
     for requested, actual in ((model_path, model), (projector_path, projector)):
-        if requested is not None and local_path(requested) != actual:
-            raise ValueError(f"Requested '{requested}' but llama-server loaded '{actual}'")
-        if not actual.is_file():
+        if requested is not None:
+            requested_path = local_path(requested)
+            if requested_path != actual and not _staged_equivalent(requested_path, actual):
+                raise ValueError(f"Requested '{requested}' but llama-server loaded '{actual}'")
+        if not _is_file(actual):
             raise ValueError(f"Cannot hash the live artifact: {actual}")
     ids = [row["id"] for row in _default_fetch_json(url + "/v1/models")["data"]]
-    if len(ids) != 1 or ids[0] not in (model.name, model.stem, _flag(args, "-m", "--model")):
+    if len(ids) != 1 or ids[0] not in (model.name, model.stem, model_arg):
         raise ValueError(f"Server models {ids} disagree with {model.name}")
     return model, projector, ids[0]
 

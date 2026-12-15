@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -18,10 +19,62 @@ from typing import Any, Callable, Mapping
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _CHUNK_SIZE = 4 * 1024 * 1024
 _HTTP_TIMEOUT_S = 10
+_WSL_DISTRO = "Ubuntu"
+_WSL_UNC_ROOT = f"\\\\wsl.localhost\\{_WSL_DISTRO}"
+_WSL_HASH_TIMEOUT_S = 300
+_SHA256_HEX = re.compile(rb"[0-9a-f]{64}")
+
+
+def _wsl_linux_path(path: str | Path) -> str | None:
+    """Return the Linux path for a wsl.localhost/Ubuntu UNC path, else None."""
+    text = str(path).replace("/", "\\").rstrip("\\")
+    root = _WSL_UNC_ROOT
+    folded = text.casefold()
+    if folded == root.casefold():
+        raise OSError(f"Cannot hash the WSL distro root: {path}")
+    prefix = (root + "\\").casefold()
+    if not folded.startswith(prefix):
+        return None
+    parts = [part for part in text[len(root) + 1:].split("\\") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        raise OSError(f"Refusing malformed WSL artifact path: {path}")
+    return "/" + "/".join(parts)
+
+
+def _wsl_sha256(linux_path: str) -> str:
+    try:
+        result = subprocess.run(
+            ["wsl", "-d", _WSL_DISTRO, "--exec", "sha256sum", "--", linux_path],
+            capture_output=True,
+            timeout=_WSL_HASH_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"WSL sha256sum failed for {linux_path}: {exc}") from exc
+    stderr = result.stderr or b""
+    if isinstance(stderr, str):
+        stderr = stderr.encode("utf-8", "replace")
+    stdout = result.stdout or b""
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", "replace")
+    if result.returncode != 0:
+        detail = stderr.decode("utf-8", "replace").strip()
+        raise OSError(f"WSL sha256sum failed for {linux_path}: {detail or result.returncode}")
+    fields = stdout.strip().split(maxsplit=1)
+    if len(fields) != 2 or not _SHA256_HEX.fullmatch(fields[0]):
+        raise OSError(f"Unexpected sha256sum output for {linux_path}")
+    return fields[0].decode("ascii")
 
 
 def sha256_file(path: str | Path) -> str:
-    """Return the hex SHA-256 of a file, read in 4 MiB chunks."""
+    """Return the hex SHA-256 of a file.
+
+    WSL ext4 artifacts are hashed inside the distro, because reading a staged
+    GGUF through the Windows UNC share can fail with MemoryError. Native paths
+    are still read in 4 MiB chunks.
+    """
+    linux_path = _wsl_linux_path(path)
+    if linux_path is not None:
+        return _wsl_sha256(linux_path)
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while True:

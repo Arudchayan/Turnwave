@@ -260,14 +260,24 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(ROOT / "src"))
     sys.path.insert(0, str(ROOT))
     import system_health
+    from benchmarks.live_server import verify_server
     from benchmarks.provenance import collect_provenance
     from client import Turn
-    from realtime_client import RealtimeClient
+    from realtime_client import CHAT_SYS, RealtimeClient
 
     clips = load_manifest(args.manifest)
+    server_url = http_base(args.url)
+    model, projector, served_id = verify_server(server_url, args.model_path, args.projector_path)
+    # Hash the initial session instructions, before any rollover context is added.
     provenance = collect_provenance(
-        server_url=http_base(args.url), model_path=args.model_path,
-        projector_path=args.projector_path, dataset_path=args.manifest)
+        server_url=server_url, model_path=model, projector_path=projector,
+        dataset_path=args.manifest, seed=None, system_prompt=CHAT_SYS)
+    for key in ("model_sha256", "projector_sha256", "dataset_sha256", "system_prompt_sha256"):
+        if not provenance.get(key):
+            raise ValueError(f"Missing {key}; cannot attribute realtime soak")
+    provenance.update(server_url=server_url, served_model_id=served_id,
+                      system_prompt_source="realtime_client.CHAT_SYS",
+                      clip_order="cyclic_manifest_order", seed_reason="No sampling seed set by soak")
     client = RealtimeClient(url=args.url, max_output_tokens=args.max_tokens)
     report = run_soak(
         client=client, turn_factory=Turn, clips=clips,
