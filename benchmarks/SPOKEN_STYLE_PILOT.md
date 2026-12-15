@@ -154,6 +154,14 @@ kernel is not enough. Pin generation settings separately from the blinding
 seed and confirm what the server actually reports. Do not infer determinism
 from configuration alone.
 
+The offline suite uses disposable Python subprocesses to rehearse a nonzero
+exit and a timeout. `scripts/spoken_style_evidence.py` preserves named
+checkpoints, stops the owned server process, and validates the archive before
+extraction. An integration test passes a synthetic 80-request run through
+the blinded grading interface. These checks do not exercise Colab runtime
+deletion or model generation. The small-file transfer was verified separately
+in both December 14 smoke sessions.
+
 The next live check, if approved, should repeat a small set of **separate
 diagnostic prompts**, including text followed by audio and a follow-up with
 prior context. Alternate arm order and record audio event counts, completion

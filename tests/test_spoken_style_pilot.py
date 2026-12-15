@@ -105,6 +105,33 @@ def test_full_checkpoint_and_blind_artifacts(fake_run):
     assert read_json(out / "run.json") == run
 
 
+def test_blinded_grades_round_trip_from_runner_to_scorer(fake_run, monkeypatch, tmp_path):
+    from scripts import score_spoken_style_pilot as scorer
+
+    out, args, calls = fake_run
+
+    def tokenize(url, reply):
+        instructions, _ = calls[-1]
+        return 10 if instructions == pilot.SYSTEM_PROMPTS["stock"] else 8
+
+    monkeypatch.setattr(pilot, "tokenize_reply", tokenize)
+    assert pilot.main(args) == 0
+    blind = read_json(out / "blind.json")
+    grades_path = tmp_path / "grades.json"
+    grades_path.write_text(json.dumps({
+        entry["blind_id"]: {"adequate": True, "readability": 2}
+        for entry in blind["responses"]
+    }), encoding="utf-8")
+    summary_path = tmp_path / "summary.json"
+    assert scorer.main([
+        "--run", str(out / "run.json"), "--key", str(out / "arm_key.json"),
+        "--grades", str(grades_path), "--out", str(summary_path),
+    ]) == 0
+    summary = read_json(summary_path)
+    assert summary["advance"] is True
+    assert summary["token_reduction"] == pytest.approx(0.2)
+
+
 @pytest.mark.parametrize(("smoke", "failures", "expected"), [
     (True, {1}, 1),
     (False, {1, 2, 4, 5, 6}, 6),
