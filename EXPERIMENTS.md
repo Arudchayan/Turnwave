@@ -31,13 +31,19 @@ did not run. See the [retry notebook](benchmarks/notebooks/2026-12-14_spoken_sty
 and the hash-verified local study under
 `outputs/maintenance/spoken-style-pilot/2026-12-14-retry/`.
 
-**Audio repeatability diagnostic — planned.** Run up to 12 requests on
-two distinct diagnostic cases, three repeats per arm, with a dedicated
-Standard T4. Record text and audio event counts, decoded sample counts
-and completion metadata. Stop on the first failed request and preserve
-the trace. A clean run shows the tested requests produced audio; it
-does not establish a failure rate, prompt superiority or laptop speed.
-See the [diagnostic preflight](benchmarks/SPOKEN_STYLE_PILOT.md#diagnostic-session-preflight).
+**Audio repeatability diagnostic — completed (2026-12-15).** On one
+Standard T4 at commit `d58c38d`, all 12 requests on two separate prompts
+three times per arm returned text and decoded audio, with completed
+responses and no recorded request errors. The 12 requests took 144 seconds
+in total, excluding setup; this is not a cold-start or laptop-timing estimate.
+The text was not identical across repeats. This shows audio worked on all
+tested requests under these settings, not that it always will or that either
+prompt is better. The 40-case holdout was not read and the full comparison
+did not run. The dedicated T4 was released after the evidence was verified.
+
+[Diagnostic preflight](benchmarks/SPOKEN_STYLE_PILOT.md#diagnostic-session-preflight) ·
+[Notebook](benchmarks/notebooks/2026-12-15_spoken_style_audio_diagnostic.ipynb) ·
+Local records: `outputs/maintenance/spoken-style-diagnostic/2026-12-15/`.
 
 ## 2026-11-18 — Compression feasibility diagnostic (completed; no candidate)
 
