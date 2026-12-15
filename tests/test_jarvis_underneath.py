@@ -1,8 +1,10 @@
 """JARVIS keeps LFM3 as the voice and only borrows a fake underneath thinker."""
 import pathlib
 import sys
+from threading import Event
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -118,6 +120,93 @@ def test_local_tool_stays_on_lfm_and_does_not_call_underneath(monkeypatch, tmp_p
         assert state['speaker_label'] == 'LFM3-Omni'
         assert state['thinker_label'] == 'Local tools'
         assert state['duplex_mode'] == 'full'
+    finally:
+        assistant.close()
+
+
+@pytest.mark.parametrize('input_mode', ['typed', 'stubbed_asr'])
+def test_matched_time_request_resolves_exact_timezone(monkeypatch, tmp_path, input_mode):
+    thinker = Underneath()
+    assistant, client = _assistant(monkeypatch, tmp_path, thinker)
+    question = 'What time is it in Tokyo right now?'
+    lookups = []
+
+    def get_time(timezone):
+        lookups.append(timezone)
+        return {'time': '4:43 PM', 'weekday': 'Sunday'}
+
+    monkeypatch.setattr(assistant.jarvis.tools.toolbox, 'get_time', get_time)
+    monkeypatch.setattr(client, 'asr_text', lambda wav, turn: question if wav else '')
+    try:
+        if input_mode == 'typed':
+            job = assistant.submit_text(question)
+        else:
+            job = assistant.submit_audio(np.full(8000, 0.1, dtype=np.float32))
+        _finish(assistant, job)
+        assert lookups == ['Asia/Tokyo']
+        assert job.jarvis_tool == 'get_time'
+        assert len(client.tts_calls) == 1 and '4:43' in client.tts_calls[0]
+        assert client.chat_calls == [] and thinker.calls == []
+    finally:
+        assistant.close()
+
+
+@pytest.mark.parametrize('replace', [False, True], ids=['cancel', 'replace'])
+def test_late_tool_return_is_not_voiced_after_stop_or_replacement(monkeypatch, tmp_path, replace):
+    assistant, client = _assistant(monkeypatch, tmp_path, Underneath())
+    started, release = Event(), Event()
+    locations = []
+
+    def weather(location, turn):
+        locations.append(location)
+        if location == 'london':
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError('The test did not release the delayed lookup')
+        return ({'location': location.title(), 'temperature_c': 23}, [])
+
+    monkeypatch.setattr(assistant.jarvis.tools.toolbox, 'get_weather', weather)
+    try:
+        original = assistant.submit_text("What's the weather in London?")
+        assert started.wait(5)
+        if replace:
+            replacement = assistant.submit_text("What's the weather in Paris?")
+        else:
+            assistant.interrupt()
+        assert original.turn.cancel.is_set()
+        release.set()
+        if replace:
+            _finish(assistant, replacement)
+            assert locations == ['london', 'paris']
+            assert replacement.jarvis_tool == 'get_weather'
+            assert len(client.tts_calls) == 1 and 'Paris' in client.tts_calls[0]
+        else:
+            _finish(assistant, original)
+            assert locations == ['london'] and client.tts_calls == []
+        assert not original.jarvis_answer
+    finally:
+        release.set()
+        assistant.close()
+
+
+@pytest.mark.parametrize(('question', 'tool', 'notice'), [
+    ('When is my next meeting?', 'calendar_unavailable', "don't have access"),
+    ("What's the weather in London?", 'tool_error', 'request failed'),
+])
+def test_tool_unavailable_or_timeout_yields_no_invented_result(monkeypatch, tmp_path, question, tool, notice):
+    thinker = Underneath()
+    assistant, client = _assistant(monkeypatch, tmp_path, thinker)
+
+    def timed_out(location, turn):
+        raise TimeoutError(location)
+
+    monkeypatch.setattr(assistant.jarvis.tools.toolbox, 'get_weather', timed_out)
+    try:
+        job = assistant.submit_text(question)
+        _finish(assistant, job)
+        assert job.jarvis_tool == tool
+        assert len(client.tts_calls) == 1 and notice in client.tts_calls[0]
+        assert client.chat_calls == [] and thinker.calls == []
     finally:
         assistant.close()
 
