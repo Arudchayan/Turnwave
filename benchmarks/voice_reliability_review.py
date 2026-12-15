@@ -119,7 +119,7 @@ def _walk_members(root):
     return members
 
 
-def _validate_manifest(run_dir):
+def _validate_manifest(run_dir, *, require_complete=True):
     manifest_path = run_dir / "manifest.json"
     if _is_link(manifest_path):
         raise ValueError("Evidence manifest is a link")
@@ -131,7 +131,7 @@ def _validate_manifest(run_dir):
         raise ValueError("Unexpected evidence manifest structure")
     if manifest["schema"] != EVIDENCE_SCHEMA:
         raise ValueError("Unexpected evidence manifest schema")
-    if manifest["status"] != "complete":
+    if manifest["status"] != "complete" and (require_complete or manifest["status"] != "in_progress"):
         raise ValueError("Evidence manifest is not complete")
     entries = manifest["files"]
     if not isinstance(entries, list) or not entries:

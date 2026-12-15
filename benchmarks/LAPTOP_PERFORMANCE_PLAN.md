@@ -56,6 +56,48 @@ and [voice attribution study](VOICE_RELIABILITY_PLAN.md).
 4. **Run-to-run noise:** rerun the same warmed baseline before tuning. Treat
    small differences inside measured variation as inconclusive.
 
+### Commit guard diagnostic
+
+Run one unchanged b12032 server launch on port 8091 with the existing
+**12 GiB** post-WSL-probe start guard, followed by the six previously selected
+VoiceBench inputs if the server and host stay healthy. This isolates the
+memory budget question before considering a lower launch threshold. Sample
+Windows committed bytes, commit limit, and physical available bytes at 250 ms
+from before the Ubuntu listener check through shutdown. Tag idle, startup,
+identity hashing, capture, and shutdown. Use the largest committed-byte
+increase above the immediate prelaunch sample, not the change in headroom if
+Windows grows the pagefile. Estimate an 8 GiB start only by subtracting that
+draw with a fixed limit; it remains an estimate, not a tested launch.
+
+The supervisor stops the owned server if sampled remaining commit falls below
+8 GiB or sampling fails, including during startup and in-flight requests.
+Limit startup to three minutes, identity collection to one minute, capture to
+five minutes, and each request to one minute. Stop on transport failure; keep
+partial artifacts. Check Windows resource and Hyper-V events across the run.
+One clean baseline can size a later threshold trial but cannot establish a new
+default. Do not create memory pressure artificially or change system settings.
+
+If an existing Ubuntu ext4 copy matches both pinned GGUF hashes, run one
+additional diagnostic with only the model directory changed. Keep the same
+12 GiB start and 8 GiB abort guards and the same planned VoiceBench rows. Check
+the cached files before the run; record that the pre-hash may warm the copy.
+Compare sampled post-WSL commit draw and completion status, and do not treat
+a stopped first arm or uncontrolled cache state as a comparative timing result.
+
+Run the guarded probe from the Windows checkout:
+
+```powershell
+python -m benchmarks.voicebench_launch `
+  --data outputs/maintenance/public-benchmarks/voicebench `
+  --out outputs/maintenance/public-benchmarks/voicebench/new-commit-check
+```
+
+An optional `--model-dir` takes the absolute Ubuntu path to the existing
+hash-matched cache. The Windows-mounted run started at 12.69 GiB and stopped
+at 7.98 GiB during its first request. The cached ext4 files matched the pins,
+but the ext4 run was blocked at 10.74 GiB before launch. The current evidence
+does not support lowering the guard. See the [executed verification](notebooks/2026-12-15_voicebench_commit_guard.ipynb).
+
 ## First controlled comparisons
 
 - **Launch/storage:** compare the repository model files on the Windows

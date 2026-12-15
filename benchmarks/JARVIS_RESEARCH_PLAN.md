@@ -47,7 +47,10 @@ The first isolated prototype is [`jarvis_task.py`](jarvis_task.py). A single
 coordinator stores revisions and issues tickets to workers. Cancellation or
 scope change invalidates old tickets immediately; an old result or brief
 cannot mutate the current revision. A brief records which accepted work it
-used, and a failed checkpoint leaves the previous state readable. This is
+used. Stale views in the coordinator process cannot overwrite a newer
+checkpoint, and the checkpoint holds the audit and claim spans needed to
+rebuild a missing exported brief. A failed checkpoint leaves the previous
+state readable. This is
 an offline contract without retrieval, semantic claim validation, actual
 tool cancellation, or speech wiring. [`jarvis_citations.py`](jarvis_citations.py)
 adds a separate snapshot/locator/quote audit and accepts independent
@@ -220,9 +223,12 @@ python -m benchmarks.voicebench_smoke --data $data score `
 ```
 
 `upstream-b561541` is an unmodified checkout at `b56154172f2a57a43d29005de7d0471d748d70d1`.
-The scorer records attempted and audio-present counts; it uses emitted text,
-including any partial response, and does not grade the WAV. This small sample
-checks the adapter before a full official run; it cannot rank models.
+The scorer verifies the capture manifest and the ordered request prefix.
+It records unattempted requests, completed routes, and audio presence
+separately. The upstream diagnostic uses emitted text, including finalized
+partial replies, and never grades the WAV. This small sample checks the
+adapter before a full official run; it cannot rank models. To run with the
+Windows commit supervisor, use the [guarded launcher](LAPTOP_PERFORMANCE_PLAN.md#commit-guard-diagnostic).
 
 Build a separate frozen research corpus, with paired scenarios for:
 

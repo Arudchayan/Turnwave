@@ -58,6 +58,29 @@ fixture result. Also staged and hash-verified 132 DeepResearch Bench II rubric
 rows with per-task license metadata; no judge was run. See the manifests
 under `outputs/maintenance/public-benchmarks/`.
 
+## Windows commit guard diagnostic (2026-12-15)
+
+The [review council](benchmarks/REVIEW_COUNCIL.md) found that prior successful
+launches did not measure peak Windows commit. One instrumented launch on the
+Windows-mounted files kept the pinned b12032 runner, model, projector, and
+launch settings. Starting headroom after the WSL listener check was **12.69
+GiB**. The server was healthy at **47.66 s**. During the first request the
+logger saw **7.98 GiB** remaining and the supervisor stopped the server.
+Windows committed bytes had increased by **4.70 GiB** since launch; the
+commit limit did not change. The attempt was preserved as interrupted,
+with no completed replies or score. Port 8091 closed; logs showed zero
+resource-exhaustion events (2004) and zero Hyper-V Worker reset events
+(18560) in the monitored window.
+
+The cached Ubuntu ext4 files matched both pinned hashes, but that arm was
+blocked before launch at **10.74 GiB**. There is no storage comparison result.
+If the measured 4.70 GiB draw recurred with a fixed commit limit, an 8 GiB
+start would leave approximately **3.30 GiB**. That is an extrapolation;
+the 12 GiB start and 8 GiB in-run abort guards remain in place. The current
+launcher may still stop on a qualifying start, as it did here. See the
+[executed checks](benchmarks/notebooks/2026-12-15_voicebench_commit_guard.ipynb)
+and local `outputs/maintenance/public-benchmarks/voicebench/2026-12-15-commit-guard-study.json`.
+
 ## Spoken reply pilot — stopped at smoke check (2026-12-14)
 
 Compare stock and spoken-style instructions on the same 40 held-out cases

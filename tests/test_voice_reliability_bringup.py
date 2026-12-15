@@ -65,6 +65,9 @@ def test_same_realtime_protocol_across_bringup_routes(tmp_path, monkeypatch, rou
     if wav:
         assert kinds == ["session.update", "input_audio_buffer.append", "input_audio_buffer.append",
                          "input_audio_buffer.commit", "response.create"]
+        with wave.open(BytesIO(wav), "rb") as stream:
+            sent_pcm = b"".join(base64.b64decode(message["audio"]) for message in socket.sent[1:-2])
+            assert sent_pcm == stream.readframes(stream.getnframes())
     else:
         assert kinds == ["session.update", "conversation.item.create", "response.create"]
         assert socket.sent[1]["item"]["content"][0]["text"] == "input"
