@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from benchmarks import jarvis_simulation
 from benchmarks.jarvis_simulation import main, simulate
 
 
@@ -37,3 +38,25 @@ def test_rehearsal_never_overwrites_prior_output(tmp_path):
     with pytest.raises(FileExistsError):
         simulate(out)
     assert saved.read_bytes() == b"previous result"
+
+
+def test_checkpoint_recovers_cited_brief_if_export_fails(tmp_path, monkeypatch):
+    document = tmp_path / "controlled.txt"
+    document.write_text(jarvis_simulation.CORPUS["controlled"], encoding="utf-8")
+    run = jarvis_simulation.Rehearsal(tmp_path / "rehearsal", {"controlled": document})
+    ticket = run.lookup("controlled")
+    assert run.deliver(ticket, "controlled")
+
+    def no_space(path, data):
+        raise OSError("no space for exported brief")
+
+    with monkeypatch.context() as fixture:
+        fixture.setattr(jarvis_simulation, "_write_atomic", no_space)
+        with pytest.raises(OSError, match="no space"):
+            run.brief([ticket])
+    exported = run.directory / "brief.json"
+    assert not exported.exists()
+    run.reopen()
+    brief = json.loads(exported.read_bytes())
+    assert brief["claims"][0]["id"] == brief["source_links"][0]["claim_id"]
+    assert brief["source_links"][0]["quote"] == brief["text"] == document.read_text(encoding="utf-8")

@@ -4,11 +4,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from benchmarks.voice_reliability import _encoded, _write_atomic
 
 SCHEMA = "turnwave.jarvis_task.v1"
+_checkpoint_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -19,11 +21,12 @@ class WorkTicket:
 
 
 class ResearchTask:
-    """One coordinator writes the checkpoint; workers return revisioned results."""
+    """One coordinator process writes checkpoints; workers return revisioned results."""
 
     def __init__(self, path):
         self.path = Path(path)
-        self.state = json.loads(self.path.read_bytes())
+        self._snapshot = self.path.read_bytes()
+        self.state = json.loads(self._snapshot)
         if self.state.get("schema") != SCHEMA:
             raise ValueError("Unsupported research task checkpoint")
 
@@ -49,14 +52,21 @@ class ResearchTask:
         """Return a copy with the active scope and only its own work."""
         return deepcopy(self.state["revisions"][-1])
 
-    def _transition(self, change):
-        next_state = deepcopy(self.state)
-        change(next_state["revisions"])
-        _write_atomic(self.path, _encoded(next_state))
-        self.state = next_state
+    def _transition(self, expected, change):
+        with _checkpoint_lock:
+            if self.state is not expected or self.path.read_bytes() != self._snapshot:
+                return False
+            next_state = deepcopy(expected)
+            change(next_state["revisions"])
+            data = _encoded(next_state)
+            _write_atomic(self.path, data)
+            self.state = next_state
+            self._snapshot = data
+        return True
 
     def revise(self, scope):
         scope = _nonblank(scope, "Research scope")
+        state = self.state
 
         def replace(revisions):
             previous = revisions[-1]
@@ -65,22 +75,28 @@ class ResearchTask:
             revisions.append({"number": previous["number"] + 1, "scope": scope,
                               "status": "active", "work": {}, "brief": None})
 
-        self._transition(replace)
+        if not self._transition(state, replace):
+            raise RuntimeError("Research checkpoint changed; reopen it before revising")
 
     def cancel(self):
-        if self.current["status"] != "active":
+        state = self.state
+        if state["revisions"][-1]["status"] != "active":
             return False
-        self._transition(lambda revisions: revisions[-1].update(status="cancelled"))
-        return True
+        return self._transition(state, lambda revisions: revisions[-1].update(status="cancelled"))
 
     def begin_work(self, purpose):
         purpose = _nonblank(purpose, "Work purpose")
-        if self.current["status"] != "active":
+        state = self.state
+        revision = state["revisions"][-1]
+        if revision["status"] != "active":
             raise ValueError("Cannot start work on an inactive task")
-        ticket = WorkTicket(self.state["task_id"], self.revision, uuid4().hex)
-        self._transition(lambda revisions: revisions[-1]["work"].update({
-            ticket.work_id: {"purpose": purpose, "status": "pending", "result": None},
-        }))
+        ticket = WorkTicket(state["task_id"], revision["number"], uuid4().hex)
+
+        def add(revisions):
+            revisions[-1]["work"][ticket.work_id] = {"purpose": purpose, "status": "pending", "result": None}
+
+        if not self._transition(state, add):
+            raise RuntimeError("Research checkpoint changed; reopen it before starting work")
         return ticket
 
     def accept_result(self, ticket, result):
@@ -92,20 +108,21 @@ class ResearchTask:
         return self._finish_work(ticket, status="failed", result={"reason": reason})
 
     def _finish_work(self, ticket, *, status, result):
-        revision = self.current
+        state = self.state
+        revision = state["revisions"][-1]
         entry = revision["work"].get(ticket.work_id)
-        if (ticket.task_id != self.state["task_id"] or ticket.revision != self.revision
+        if (ticket.task_id != state["task_id"] or ticket.revision != revision["number"]
                 or revision["status"] != "active" or entry is None or entry["status"] != "pending"):
             return False
-        self._transition(lambda revisions: revisions[-1]["work"][ticket.work_id].update(
-            status=status, result=result,
+        return self._transition(state, lambda revisions: revisions[-1]["work"][ticket.work_id].update(
+            status=status, result=deepcopy(result),
         ))
-        return True
 
-    def publish_brief(self, revision, text, evidence_work_ids):
+    def publish_brief(self, revision, text, evidence_work_ids, *, details=None):
         """Bind a brief to accepted work from exactly the scope it was written for."""
-        current = self.current
-        if revision != self.revision or current["status"] != "active":
+        state = self.state
+        current = state["revisions"][-1]
+        if revision != current["number"] or current["status"] != "active":
             return False
         text = _nonblank(text, "Brief")
         referenced = list(dict.fromkeys(evidence_work_ids))
@@ -114,11 +131,11 @@ class ResearchTask:
         ):
             raise ValueError("Brief requires accepted evidence from the current revision")
 
-        def publish(revisions):
-            revisions[-1].update(status="completed", brief={"text": text, "work_ids": referenced})
+        brief = {"text": text, "work_ids": referenced}
+        if details is not None:
+            brief["details"] = deepcopy(details)
 
-        self._transition(publish)
-        return True
+        return self._transition(state, lambda revisions: revisions[-1].update(status="completed", brief=brief))
 
 
 def _nonblank(text, label):

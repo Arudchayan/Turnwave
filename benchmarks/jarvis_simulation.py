@@ -7,6 +7,7 @@ from pathlib import Path
 
 from benchmarks.jarvis_citations import audit
 from benchmarks.jarvis_task import ResearchTask
+from benchmarks.voice_reliability import _encoded, _write_atomic
 
 SCHEMA = "turnwave.jarvis_simulation.v1"
 CORPUS = {
@@ -42,6 +43,13 @@ class Rehearsal:
     def reopen(self):
         self.task = ResearchTask(self.task.path)
         self.mark("checkpoint_reopened", status=self.task.current["status"])
+        saved = self.task.current["brief"]
+        if saved and "details" in saved and not (self.directory / "brief.json").is_file():
+            self._export_brief()
+
+    def _export_brief(self):
+        saved = self.task.current["brief"]
+        _write_atomic(self.directory / "brief.json", _encoded({**saved["details"], "text": saved["text"]}))
 
     def lookup(self, source_id):
         ticket = self.task.begin_work(f"Read fixture: {source_id}")
@@ -89,11 +97,11 @@ class Rehearsal:
         if not valid:
             return False
         brief = {"origin": "scripted_simulation", "revision": self.task.revision, "scope": current["scope"],
-                 "text": text, "source_links": links, "citation_audit": review,
+                 "claims": claims, "source_links": links, "citation_audit": review,
                  "spoken_summary_text": paragraphs[0]}
-        if not self.task.publish_brief(current["number"], text, work_ids):
+        if not self.task.publish_brief(current["number"], text, work_ids, details=brief):
             return False
-        _write(self.directory / "brief.json", brief)
+        self._export_brief()
         self.mark("brief_saved", sources=list(documents))
         return True
 

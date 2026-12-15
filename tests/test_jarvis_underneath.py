@@ -175,6 +175,7 @@ def test_late_tool_return_is_not_voiced_after_stop_or_replacement(monkeypatch, t
             assistant.interrupt()
         assert original.turn.cancel.is_set()
         release.set()
+        assert original.generation_closed.wait(5)
         if replace:
             _finish(assistant, replacement)
             assert locations == ['london', 'paris']
@@ -218,6 +219,7 @@ def test_ordinary_question_is_answered_by_lfm_alone(monkeypatch, tmp_path):
         job = assistant.submit_text('How are you, sir?')
         _finish(assistant, job)
         assert thinker.calls == []
+        assert not job.jarvis_tool
         assert client.chat_calls
         spoken = ' '.join(client.tts_calls)
         assert 'workshop' in spoken

@@ -74,3 +74,20 @@ def test_failed_lookup_cannot_be_accepted_or_used_as_evidence(tmp_path):
     assert not restored.accept_result(ticket, "late result")
     with pytest.raises(ValueError, match="accepted evidence"):
         restored.publish_brief(ticket.revision, "A claim", [ticket.work_id])
+
+
+@pytest.mark.parametrize("change", ["revise", "cancel", "fail"])
+def test_stale_checkpoint_cannot_overwrite_later_transition(tmp_path, change):
+    path = tmp_path / "task.json"
+    task = jarvis_task.ResearchTask.create(path, "Original scope")
+    ticket = task.begin_work("Read original source")
+    stale = jarvis_task.ResearchTask(path)
+    if change == "revise":
+        task.revise("Corrected scope")
+    elif change == "cancel":
+        assert task.cancel()
+    else:
+        assert task.fail_work(ticket, "timed out")
+    committed = path.read_bytes()
+    assert stale.accept_result(ticket, "Old evidence") is False
+    assert path.read_bytes() == committed
