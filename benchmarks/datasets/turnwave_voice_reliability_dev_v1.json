@@ -1,0 +1,95 @@
+{
+  "schema": "turnwave.voice_reliability_dev.v1",
+  "bring_up": [
+    {"id": "bring-01", "prompt": "A hexagon has how many sides?", "facts": {"sides": "6"}},
+    {"id": "bring-02", "prompt": "The meeting moved from Alder to Cedar. Which room is current?", "facts": {"room": "Cedar"}, "stale": {"room": "Alder"}},
+    {"id": "bring-03", "prompt": "The envelope needs a green stamp and the code K-8. Give me both.", "facts": {"stamp": "green", "code": "K-8"}},
+    {"id": "bring-04", "prompt": "For the test, say the word tulip.", "facts": {"word": "tulip"}}
+  ],
+  "families": [
+    {
+      "id": "arithmetic-difference", "category": "arithmetic", "changed_fact": "rise",
+      "cases": [
+        {"id": "arith-01", "prompt": "A sensor was at minus four degrees Celsius and is now at three degrees Celsius. By how many degrees Celsius did it rise?", "facts": {"rise": "7 °C"}},
+        {"id": "arith-02", "prompt": "A sensor was at minus four degrees Celsius and is now at five degrees Celsius. By how many degrees Celsius did it rise?", "facts": {"rise": "9 °C"}}
+      ]
+    },
+    {
+      "id": "arithmetic-scale", "category": "arithmetic", "changed_fact": "volume",
+      "cases": [
+        {"id": "arith-03", "prompt": "One tray holds seven sample tubes. Each tube takes twelve milliliters of water. How many milliliters fill the tray's tubes?", "facts": {"volume": "84 mL"}},
+        {"id": "arith-04", "prompt": "One tray holds seven sample tubes. Each tube takes fourteen milliliters of water. How many milliliters fill the tray's tubes?", "facts": {"volume": "98 mL"}}
+      ]
+    },
+    {
+      "id": "arithmetic-percent", "category": "arithmetic", "changed_fact": "charge",
+      "cases": [
+        {"id": "arith-05", "prompt": "A storage locker normally costs eighty dollars. The new price is twenty-five percent off. What is the new price in dollars?", "facts": {"charge": "60 USD"}},
+        {"id": "arith-06", "prompt": "A storage locker normally costs eighty dollars. The new price is ten percent off. What is the new price in dollars?", "facts": {"charge": "72 USD"}}
+      ]
+    },
+    {
+      "id": "state-correct-code", "category": "state", "changed_fact": "code",
+      "cases": [
+        {"id": "state-01", "prior": "The workshop sign-in code is Tango Seven. The entrance is on Pine Street.", "prompt": "Correction: the code is Tango Nine. What code and entrance should I use now?", "facts": {"code": "Tango Nine", "entrance": "Pine Street"}, "stale": {"code": "Tango Seven"}},
+        {"id": "state-02", "prior": "The workshop sign-in code is Tango Seven. The entrance is on Pine Street.", "prompt": "Correction: the code is Tango Five. What code and entrance should I use now?", "facts": {"code": "Tango Five", "entrance": "Pine Street"}, "stale": {"code": "Tango Seven"}}
+      ]
+    },
+    {
+      "id": "state-undo", "category": "state", "changed_fact": "reviewer",
+      "cases": [
+        {"id": "state-03", "prior": "The original reviewer was Mina. The next note changed the reviewer to Ellis. The folder is named River.", "prompt": "Undo the reviewer change. Who is reviewing, and what is the folder called?", "facts": {"reviewer": "Mina", "folder": "River"}, "stale": {"reviewer": "Ellis"}},
+        {"id": "state-04", "prior": "The original reviewer was Mina. The next note changed the reviewer to Ellis. The folder is named River.", "prompt": "Keep the reviewer change. Who is reviewing, and what is the folder called?", "facts": {"reviewer": "Ellis", "folder": "River"}, "stale": {"reviewer": "Mina"}}
+      ]
+    },
+    {
+      "id": "state-dependent-slot", "category": "state", "changed_fact": "minute",
+      "cases": [
+        {"id": "state-05", "prior": "At the relay, heat two starts at minute eighteen. Heat three starts six minutes after heat two. Both are at lane four.", "prompt": "Heat two now starts at minute twenty. Give the new start minute and lane for heat three.", "facts": {"minute": "26", "lane": "4"}, "stale": {"minute": "24"}},
+        {"id": "state-06", "prior": "At the relay, heat two starts at minute eighteen. Heat three starts six minutes after heat two. Both are at lane four.", "prompt": "Heat two now starts at minute twenty-two. Give the new start minute and lane for heat three.", "facts": {"minute": "28", "lane": "4"}, "stale": {"minute": "24"}}
+      ]
+    },
+    {
+      "id": "constraint-weather", "category": "constraint", "changed_fact": "site",
+      "cases": [
+        {"id": "rule-01", "prompt": "The rehearsal is in the courtyard unless it rains; in rain use the atrium. The door code is P-4 either way. It is raining. Which site and code should I announce?", "facts": {"site": "atrium", "code": "P-4"}},
+        {"id": "rule-02", "prompt": "The rehearsal is in the courtyard unless it rains; in rain use the atrium. The door code is P-4 either way. It is dry. Which site and code should I announce?", "facts": {"site": "courtyard", "code": "P-4"}}
+      ]
+    },
+    {
+      "id": "constraint-trays", "category": "constraint", "changed_fact": "trays",
+      "cases": [
+        {"id": "rule-03", "prompt": "For each stack of up to four clay bowls you need one tray. A fragile bowl must be packed separately in a carton. There are seven ordinary bowls and one fragile bowl. How many trays and cartons do I need?", "facts": {"trays": "2", "cartons": "1"}},
+        {"id": "rule-04", "prompt": "For each stack of up to four clay bowls you need one tray. A fragile bowl must be packed separately in a carton. There are nine ordinary bowls and one fragile bowl. How many trays and cartons do I need?", "facts": {"trays": "3", "cartons": "1"}}
+      ]
+    },
+    {
+      "id": "constraint-age", "category": "constraint", "changed_fact": "adult_needed",
+      "cases": [
+        {"id": "rule-05", "prompt": "At the telescope, anyone younger than nine needs an adult. All visitors need closed shoes. Nora is eight. Does she need an adult, and which shoes does she need?", "facts": {"adult_needed": "yes", "shoes": "closed"}},
+        {"id": "rule-06", "prompt": "At the telescope, anyone younger than nine needs an adult. All visitors need closed shoes. Nora is nine. Does she need an adult, and which shoes does she need?", "facts": {"adult_needed": "no", "shoes": "closed"}}
+      ]
+    },
+    {
+      "id": "control-letters", "category": "control", "changed_fact": null,
+      "cases": [
+        {"id": "control-01", "prompt": "On a purple sign, the label begins with R and ends with Z. Say the first letter only.", "facts": {"letter": "R"}},
+        {"id": "control-02", "prompt": "On an orange sign, the label begins with R and ends with Z. Say the first letter only.", "facts": {"letter": "R"}}
+      ]
+    },
+    {
+      "id": "control-code", "category": "control", "changed_fact": null,
+      "cases": [
+        {"id": "control-03", "prompt": "I put the red binder on the oak desk. Its reference code is M-3. What is the reference code?", "facts": {"code": "M-3"}},
+        {"id": "control-04", "prompt": "I put the green binder on the oak desk. Its reference code is M-3. What is the reference code?", "facts": {"code": "M-3"}}
+      ]
+    },
+    {
+      "id": "control-person", "category": "control", "changed_fact": null,
+      "cases": [
+        {"id": "control-05", "prompt": "The drawing was made in ink by Suri. Who made it?", "facts": {"artist": "Suri"}},
+        {"id": "control-06", "prompt": "The drawing was made in pencil by Suri. Who made it?", "facts": {"artist": "Suri"}}
+      ]
+    }
+  ]
+}
