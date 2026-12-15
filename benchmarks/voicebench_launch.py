@@ -11,6 +11,7 @@ import sys
 import time
 from urllib.error import URLError
 from urllib.request import urlopen
+from uuid import uuid4
 
 from benchmarks.laptop_telemetry import read_windows_memory
 from benchmarks.voicebench_smoke import GIB, MODEL_DIR, MODEL_NAME, PROJECTOR_NAME, RUNNER, URL, load_sample
@@ -45,6 +46,59 @@ def healthy():
             return reply.status == 200
     except (OSError, URLError):
         return False
+
+
+def signal_owned(pid_file, token, signal):
+    if not pid_file.is_file():
+        return None
+    group = int(pid_file.read_text().strip())
+    ownership_check = """import os
+from pathlib import Path
+from signal import Signals
+import sys
+
+group = int(sys.argv[1])
+marker = b'TURNWAVE_PROBE_OWNER=' + sys.argv[2].encode()
+for proc in Path('/proc').glob('[0-9]*'):
+    try:
+        if os.getpgid(int(proc.name)) == group and marker in (proc / 'environ').read_bytes().split(b'\\0'):
+            break
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
+        continue
+else:
+    sys.exit(3)
+if sys.argv[3] != 'check':
+    try:
+        os.killpg(group, Signals['SIG' + sys.argv[3]])
+    except ProcessLookupError:
+        sys.exit(3)
+"""
+    result = subprocess.run(
+        [*WSL, "python3", "-c", ownership_check, str(group), token, signal],
+        capture_output=True, timeout=5,
+    )
+    return result.returncode
+
+
+def stop_owned(server, pid_file, token, measurement, record):
+    record["port_closed"] = False
+    record["owned_group_closed"] = False
+    try:
+        try:
+            record["term_exit"] = signal_owned(pid_file, token, "TERM")
+            server.wait(timeout=8)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if signal_owned(pid_file, token, "check") == 0:
+            record["kill_exit"] = signal_owned(pid_file, token, "KILL")
+        if server.poll() is None:
+            server.wait(timeout=8)
+        record["owned_group_closed"] = signal_owned(pid_file, token, "check") == 3
+    finally:
+        try:
+            record["port_closed"] = not listener(measurement, "shutdown") and not healthy()
+        finally:
+            measurement.sample("shutdown")
 
 
 class Measurement:
@@ -92,11 +146,12 @@ def run(data, output, model_dir, measurement, record):
     if idle.headroom_bytes < START:
         raise RuntimeError(f"Start requires 12 GiB; observed {idle.headroom_bytes / GIB:.2f} GiB")
     pid_file = output / "owned.pid"
+    token = uuid4().hex
     model_override = f"LOCALVOICE_LFM3_MODEL_DIR={shlex.quote(str(model_dir))} " if model_dir.is_absolute() else ""
     launch = (
         f"echo $$ > {shlex.quote(pid_file.as_posix())}; "
         "exec env LOCALVOICE_LFM3_PORT=8091 LOCALVOICE_LFM3_VARIANT=standard "
-        f"{model_override}"
+        f"TURNWAVE_PROBE_OWNER={token} {model_override}"
         "LOCALVOICE_CONTEXT_SIZE=1280 timeout --kill-after=5s 540s bash scripts/start_lfm3_product.sh"
     )
     record["launcher"] = [*WSL, "bash", "-c", launch]
@@ -123,16 +178,9 @@ def run(data, output, model_dir, measurement, record):
                 "capture", "--identity", str(identity), "--run", str(output / "capture"), "--model-dir", str(model_dir),
             ], "capture", 315)
         finally:
-            try:
-                if server.poll() is None and pid_file.exists():
-                    pid = int(pid_file.read_text().strip())
-                    subprocess.run([*WSL, "kill", "-TERM", str(pid)], timeout=10)
-                server.wait(timeout=15)
-                record["port_closed"] = not listener(measurement, "shutdown") and not healthy()
-            finally:
-                measurement.sample("shutdown")
-        if not record["port_closed"]:
-            raise RuntimeError("Port 8091 remained open after the owned launch")
+            stop_owned(server, pid_file, token, measurement, record)
+        if not record["port_closed"] or not record["owned_group_closed"]:
+            raise RuntimeError("Could not confirm closure of the owned WSL process group and port 8091")
 
 
 def main(argv=None):

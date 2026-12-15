@@ -69,8 +69,10 @@ increase above the immediate prelaunch sample, not the change in headroom if
 Windows grows the pagefile. Estimate an 8 GiB start only by subtracting that
 draw with a fixed limit; it remains an estimate, not a tested launch.
 
-The supervisor stops the owned server if sampled remaining commit falls below
-8 GiB or sampling fails, including during startup and in-flight requests.
+If sampled remaining commit falls below 8 GiB or sampling fails, the
+supervisor requests shutdown of the owned process group and checks the port,
+including during startup and in-flight requests. A WSL control failure can
+prevent confirmation; the launcher retains an independent timeout.
 Limit startup to three minutes, identity collection to one minute, capture to
 five minutes, and each request to one minute. Stop on transport failure; keep
 partial artifacts. Check Windows resource and Hyper-V events across the run.

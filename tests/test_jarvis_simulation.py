@@ -40,10 +40,16 @@ def test_rehearsal_never_overwrites_prior_output(tmp_path):
     assert saved.read_bytes() == b"previous result"
 
 
-def test_checkpoint_recovers_cited_brief_if_export_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_export", [False, True], ids=["missing-export", "stale-export"])
+def test_checkpoint_recovers_cited_brief_if_export_fails(tmp_path, monkeypatch, prior_export):
     document = tmp_path / "controlled.txt"
     document.write_text(jarvis_simulation.CORPUS["controlled"], encoding="utf-8")
     run = jarvis_simulation.Rehearsal(tmp_path / "rehearsal", {"controlled": document})
+    if prior_export:
+        previous = run.lookup("controlled")
+        assert run.deliver(previous, "controlled")
+        assert run.brief([previous])
+        run.task.revise("Use the controlled trial only")
     ticket = run.lookup("controlled")
     assert run.deliver(ticket, "controlled")
 
@@ -55,8 +61,12 @@ def test_checkpoint_recovers_cited_brief_if_export_fails(tmp_path, monkeypatch):
         with pytest.raises(OSError, match="no space"):
             run.brief([ticket])
     exported = run.directory / "brief.json"
-    assert not exported.exists()
+    if prior_export:
+        assert json.loads(exported.read_bytes())["revision"] == 1
+    else:
+        assert not exported.exists()
     run.reopen()
     brief = json.loads(exported.read_bytes())
+    assert brief["revision"] == run.task.revision
     assert brief["claims"][0]["id"] == brief["source_links"][0]["claim_id"]
     assert brief["source_links"][0]["quote"] == brief["text"] == document.read_text(encoding="utf-8")

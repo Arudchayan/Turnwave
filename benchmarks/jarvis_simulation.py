@@ -44,12 +44,19 @@ class Rehearsal:
         self.task = ResearchTask(self.task.path)
         self.mark("checkpoint_reopened", status=self.task.current["status"])
         saved = self.task.current["brief"]
-        if saved and "details" in saved and not (self.directory / "brief.json").is_file():
+        if saved and "details" in saved:
             self._export_brief()
 
     def _export_brief(self):
         saved = self.task.current["brief"]
-        _write_atomic(self.directory / "brief.json", _encoded({**saved["details"], "text": saved["text"]}))
+        export = self.directory / "brief.json"
+        data = _encoded({**saved["details"], "text": saved["text"]})
+        try:
+            if export.read_bytes() == data:
+                return
+        except FileNotFoundError:
+            pass
+        _write_atomic(export, data)
 
     def lookup(self, source_id):
         ticket = self.task.begin_work(f"Read fixture: {source_id}")

@@ -17,7 +17,7 @@ or outputs, run models, or verify Windows behavior directly.
 2. **Citation integrity:** The fixtures check hashes, locators, and exact
    quotes. They do not establish semantic support. The sidecar export could
    fail after marking a task complete; the follow-up persists claim spans and
-   citation details with the task so the sidecar can be rebuilt.
+   citation details with the task so a missing or outdated export can be rebuilt.
 3. **Simulation design:** The five scenarios and 17 checks are a regression
    rehearsal. They do not measure independent accuracy, autonomous source
    selection, latency, or actual cancellation of work.
@@ -43,7 +43,10 @@ or outputs, run models, or verify Windows behavior directly.
    comparators. There is no Turnwave leaderboard score from this work.
 9. **Windows memory:** The prior successful voice work started above 12 GiB
    and had no peak-commit time series. Previous blocked preflights do not
-   establish where the model would run. The 8 GiB number is an abort guard.
+   establish where the model would run. The follow-up saw the active run cross
+   the 8 GiB abort floor despite starting above 12 GiB, and identified a
+   shutdown control gap. The launcher now checks ownership before signalling,
+   escalates when needed, and checks both the owned group and the port.
 10. **WSL launcher:** The cleanest near-term storage comparison holds model
     bytes and the Linux CUDA runner constant and changes only the model
     directory. A native Windows CUDA build would be a separate runtime

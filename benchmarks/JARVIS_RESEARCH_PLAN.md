@@ -49,7 +49,7 @@ scope change invalidates old tickets immediately; an old result or brief
 cannot mutate the current revision. A brief records which accepted work it
 used. Stale views in the coordinator process cannot overwrite a newer
 checkpoint, and the checkpoint holds the audit and claim spans needed to
-rebuild a missing exported brief. A failed checkpoint leaves the previous
+rebuild a missing or outdated exported brief. A failed checkpoint leaves the previous
 state readable. This is
 an offline contract without retrieval, semantic claim validation, actual
 tool cancellation, or speech wiring. [`jarvis_citations.py`](jarvis_citations.py)
